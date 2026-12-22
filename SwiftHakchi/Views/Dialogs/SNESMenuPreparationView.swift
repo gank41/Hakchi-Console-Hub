@@ -16,14 +16,14 @@ struct SNESMenuPreparationView: View {
           stage suppliedStage: SNESMenuSetupStageContext? = nil, resuming: SNESReviewedUpgradeRecord? = nil) {
         guard let stage = suppliedStage ?? (try? SNESMenuSetupStageContext(stage: .menu, parent: nil)) else { return nil }
         guard let flow = try? SNESMenuPreparationFlow(record: record, prepare: { check in
-            if let parent = stage.parent { return try await app.prepareSNESLibraryStartup(after: check, menu: parent, confirmed: true) }
+            if let parent = stage.parent { return try await app.prepareSNESLibraryStartup(after: check, menu: parent, compatibilityPlayer: stage.stage == .compatibilityPlayer, confirmed: true) }
             return try await app.prepareSNESMenuStartup(after: check)
         }, check: { check, candidate in
             try await app.checkSNESMenuStartup(after: check, menu: stage.parent, candidate: candidate, ready: true) { _ in }
         }, trial: { check, candidate, preflight, started in
             try await app.runSNESMenuStartupTrial(after: check, menu: stage.parent, candidate: candidate, preflight: preflight, started: started, ready: true) { _ in }
-        }, upgrade: SNESMenuUpgradeOperations(prepare: { check, candidate, preflight, started, played in
-            try await app.prepareSNESMenuUpgrade(after: check, menu: stage.parent, candidate: candidate, preflight: preflight, started: started, played: played, confirmed: true)
+        }, upgrade: SNESMenuUpgradeOperations(prepare: { check, candidate, preflight, started, played, backup in
+            try await app.prepareSNESMenuUpgrade(after: check, menu: stage.parent, candidate: candidate, preflight: preflight, started: started, played: played, postTrialBackup: backup, confirmed: true)
         }, preflight: { check, upgrade in
             try await app.runSNESMenuUpgrade(upgrade, after: check, menu: stage.parent, mode: .preflight, ready: true) { _ in }
         }, install: { check, upgrade in
@@ -35,7 +35,7 @@ struct SNESMenuPreparationView: View {
         }), freshBackup: SNESMenuFreshBackupOperations(backup: { check in
             try await app.backupSNESReviewedCurrentData(after: check, menu: stage.parent, ready: true) { _ in }
         }, rebuild: { check, backup in
-            if let parent = stage.parent { return try await app.prepareSNESLibraryStartup(after: check, menu: parent, currentData: backup, confirmed: true) }
+            if let parent = stage.parent { return try await app.prepareSNESLibraryStartup(after: check, menu: parent, currentData: backup, compatibilityPlayer: stage.stage == .compatibilityPlayer, confirmed: true) }
             return try await app.prepareSNESMenuStartup(after: check, currentData: backup)
         }), resuming: resuming) else { return nil }
         _flow = StateObject(wrappedValue: flow); _busy = busy; self.onNormalBootProblem = onNormalBootProblem
@@ -44,7 +44,7 @@ struct SNESMenuPreparationView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(stage.stage == .menu ? "Prepare the game menu" : "Prepare game folders").font(.headline)
+            Text(stage.stage == .compatibilityPlayer ? "Set up the compatibility player" : (stage.stage == .menu ? "Prepare the game menu" : "Prepare game folders")).font(.headline)
             switch flow.phase {
             case .ready:
                 Text("Prepare the next setup files on this Mac. This does not connect to or change the SNES.")
@@ -134,18 +134,22 @@ struct SNESMenuPreparationView: View {
                 HStack { ProgressView().controlSize(.small); Text("Saving and checking the SNES backup…") }
                 Text("Keep power and USB connected. This may take several minutes.").foregroundStyle(.secondary)
             case .backupReturnToNormal:
-                Text("Return the SNES to its normal menu").font(.headline)
-                Text("Turn it OFF, unplug USB for 10 seconds, reconnect with RESET released, then turn it ON normally. Wait for the game-selection menu.")
-                HStack {
-                    Button("Menu Doesn't Work") { flow.confirmBackupNormalMenu(visible: false); busy = false; onNormalBootProblem() }
-                    Button("Menu Is Visible") { flow.confirmBackupNormalMenu(visible: true); ready = false; busy = false }
+                if flow.error == nil {
+                    Text("The backup is saved. Leave the SNES connected. You can continue setup on this Mac.")
+                    Button("Continue with Saved Backup") { flow.continueAfterReadOnlyCheck(); ready = false; busy = false }
+                } else {
+                    Text("Turn the SNES OFF, unplug USB for 10 seconds, reconnect with RESET released, then turn it ON normally. Wait for the game menu.")
+                    HStack {
+                        Button("Menu Doesn't Work") { flow.confirmBackupNormalMenu(visible: false); busy = false; onNormalBootProblem() }
+                        Button("Menu Is Visible") { flow.confirmBackupNormalMenu(visible: true); ready = false; busy = false }
+                    }
                 }
             case .backupReady:
                 Label("New backup saved", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                 if let backup = flow.freshBackup {
                     Button("Show Backup in Finder") { NSWorkspace.shared.activateFileViewerSelecting([backup.directory]) }
                 }
-                Text("Prepare the menu files using this backup, then check the SNES again.")
+                Text(flow.played == nil ? "Prepare the menu files using this backup, then check the SNES again." : "Your game test is saved. Use the new backup to prepare the installation review.")
                 Button("Prepare Menu Files") {
                     guard !busy else { return }; busy = true
                     Task { defer { busy = false }; await flow.rebuildWithFreshBackup() }
@@ -180,11 +184,15 @@ struct SNESMenuPreparationView: View {
                 HStack { ProgressView().controlSize(.small); Text("Checking the update without installing…") }
                 Text("Keep power and USB connected.").foregroundStyle(.secondary)
             case .upgradePreflightReturn:
-                Text("Return the SNES to its normal menu").font(.headline)
-                Text("Turn it OFF, unplug USB for 10 seconds, reconnect with RESET released, then turn it ON normally. Wait for the game-selection menu.")
-                HStack {
-                    Button("Menu Doesn't Work") { flow.confirmUpgradePreflightNormalMenu(visible: false); busy = false; onNormalBootProblem() }
-                    Button("Menu Is Visible") { flow.confirmUpgradePreflightNormalMenu(visible: true); ready = false; busy = false }
+                if flow.error == nil {
+                    Text("The console check is complete. Leave the SNES connected until the next step tells you when to use RESET.")
+                    Button("Continue to Installation Review") { flow.continueAfterReadOnlyCheck(); ready = false; busy = false }
+                } else {
+                    Text("Turn the SNES OFF, unplug USB for 10 seconds, reconnect with RESET released, then turn it ON normally. Wait for the game menu.")
+                    HStack {
+                        Button("Menu Doesn't Work") { flow.confirmUpgradePreflightNormalMenu(visible: false); busy = false; onNormalBootProblem() }
+                        Button("Menu Is Visible") { flow.confirmUpgradePreflightNormalMenu(visible: true); ready = false; busy = false }
+                    }
                 }
             case .upgradeReady:
                 Label("Menu update checked", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
@@ -215,12 +223,12 @@ struct SNESMenuPreparationView: View {
             case .upgradeAccepting:
                 HStack { ProgressView().controlSize(.small); Text("Saving your confirmation…") }
             case .upgradeComplete:
-                Label(stage.stage == .menu ? "Menu update complete" : "Game-folder update complete", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                Label(stage.stage == .compatibilityPlayer ? "Compatibility player setup complete" : (stage.stage == .menu ? "Menu update complete" : "Game-folder update complete"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                 if let upgrade = flow.upgrade, let nextStage = stage.next(after: upgrade),
                    let next = SNESMenuPreparationView(app: app, record: record, busy: $busy, onNormalBootProblem: onNormalBootProblem, stage: nextStage) {
                     AnyView(next)
-                } else if stage.stage == .gameFolders, let upgrade = flow.upgrade,
-                          let finish = SNESLibrarySetupCompletionView(app: app, record: record, stage: stage, upgrade: upgrade, busy: $busy) {
+                } else if stage.stage != .menu, let upgrade = flow.upgrade,
+                          let finish = SNESLibrarySetupCompletionView(app: app, record: record, stage: stage, upgrade: upgrade, busy: $busy, onNormalBootProblem: onNormalBootProblem) {
                     finish
                 }
             case .upgradeStopped:

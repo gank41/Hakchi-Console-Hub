@@ -79,6 +79,24 @@ clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -DHC_CORE_TEST
   vendor/mbedtls/library/sha256.c vendor/mbedtls/library/platform_util.c \
   -o "$nes_launch_work/test-core-deletion"
 "$nes_launch_work/test-core-deletion"
+clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -DHC_TRIAL_SRAM_TEST_INJECT \
+  -Ivendor/mbedtls/include -Ivendor/mbedtls/library \
+  tools/snes-compatibility-launch/trial_sram_observer.c tools/snes-compatibility-launch/test_trial_sram_observer.c \
+  vendor/mbedtls/library/sha256.c vendor/mbedtls/library/platform_util.c \
+  -o "$nes_launch_work/test-trial-sram-observer"
+"$nes_launch_work/test-trial-sram-observer"
+clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -DHC_TRIAL_PROFILE_TEST_INJECT \
+  -Ivendor/mbedtls/include -Ivendor/mbedtls/library \
+  tools/snes-compatibility-launch/trial_profile_inspector.c tools/snes-compatibility-launch/trial_sram_observer.c \
+  tools/snes-compatibility-launch/test_trial_profile_inspector.c vendor/mbedtls/library/sha256.c vendor/mbedtls/library/platform_util.c \
+  -o "$nes_launch_work/test-trial-profile-inspector"
+"$nes_launch_work/test-trial-profile-inspector"
+clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -DHC_TRIAL_COMMAND_TESTING \
+  -Ivendor/mbedtls/include -Ivendor/mbedtls/library \
+  tools/snes-compatibility-launch/trial_profile_command.c tools/snes-compatibility-launch/trial_profile_inspector.c \
+  tools/snes-compatibility-launch/trial_sram_observer.c vendor/mbedtls/library/sha256.c vendor/mbedtls/library/platform_util.c \
+  -o "$nes_launch_work/test-trial-profile-command"
+python3 tools/snes-compatibility-launch/test_trial_profile_command.py "$nes_launch_work/test-trial-profile-command"
 clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
   tools/snes-compatibility-launch/control_pipe.c tools/snes-compatibility-launch/child_process.c \
   tools/snes-compatibility-launch/control_command.c tools/snes-compatibility-launch/checkpoint_receipt.c tools/snes-compatibility-launch/screenshot_png.c tools/snes-compatibility-launch/test_child_process.c -lz -o "$nes_launch_work/test-child-process"

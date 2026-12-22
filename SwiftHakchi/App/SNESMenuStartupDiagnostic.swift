@@ -17,6 +17,7 @@ enum SNESMenuStartupDiagnostic {
   guard args.count==index+4,SNESDataSnapshotChunk.isDigest(args[2]),args.enumerated().allSatisfy({$0.offset==0 || $0.offset==2 || path($0.element)}) else {throw SNESRuntimeBinding.failure()}
   func url(_ i:Int)->URL {URL(fileURLWithPath:args[i])}
   try requireOperation(url(1))
+  await progress(.checkingMaterial)
   let inputs=try await loadInputs();_=try inputs.prepare()
   let journal=try await SNESFirmwareJournal.reopen(operation:url(1),reviewSHA256:args[2],recovery:inputs)
   let parent:SNESMenuStartupParent
@@ -35,9 +36,10 @@ enum SNESMenuStartupDiagnostic {
    try await checkHost();try parent.validate()
    let result=try await SNESStartupPreflightService().capture(candidate:candidate,inputs:inputs,io:makePreflightIO(candidate,parent),progress:progress,parent:parent)
    try parent.validate();let directory=try await store.saveSNESStartupPreflight(result);try parent.validate()
-   _=try SNESStartupPreflightEvidence.load(directory:directory,candidate:candidate,parent:parent)
+   let evidence = try SNESStartupPreflightEvidence.load(directory: directory, candidate: candidate, parent: parent)
    return try json(["directory":directory.path,"scope":"snes-menu-startup-no-flash-preflight","firmwareWritten":false,"USBOpened":true,"dataBackupCreated":false,
-    "status":"The installed startup and new files passed the memory-only preparation check. No firmware or games were changed."])
+    "backupMatches":evidence.backupMatches,
+    "status":evidence.backupMatches ? "The installed startup and saved backup match. The temporary startup is ready to test." : "The console has changed since this backup. Make a fresh console backup before installing this startup."])
   }
   let trial=try PreparedSNESStartupTrial.prepare(candidate:candidate,evidence:url(4),recovery:inputs,parent:parent)
   let started=index==3 ? try SNESStartupTrialResult.loadStarted(directory:url(5),trial:trial):nil

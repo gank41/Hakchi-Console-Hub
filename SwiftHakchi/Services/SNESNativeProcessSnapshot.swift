@@ -10,7 +10,7 @@ struct SNESNativeProcessSnapshot {
     private static let optionNames: Set<String> = ["save-on-quit", "save-screenshot-on-quit", "rollback-output-dir", "rollback-mode", "rollback-input-dir", "load-state-file", "load-time-path", "save-time-path"]
     enum Invalid: Error { case frame }
 
-    static func parse(_ data: Data, allowAdditionalOptions: Bool = false, allowTemporaryTrial: Bool = false) throws -> Self {
+    static func parse(_ data: Data, allowAdditionalOptions: Bool = false, allowTemporaryTrial: Bool = false, allowHakchiTrial: Bool = false) throws -> Self {
         guard data.count <= 65536, let text = String(data: data, encoding: .utf8) else { throw Invalid.frame }
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
         guard lines.count >= 3, lines.first == "SNES-PROCESS-V1", lines.last == "", lines[lines.count-2] == "END" else { throw Invalid.frame }
@@ -21,7 +21,8 @@ struct SNESNativeProcessSnapshot {
             guard fields.count >= 3, fields.count <= 6, let pid = Int(fields[1]), pid > 0, pid <= 4_194_304 else { throw Invalid.frame }
             if fields[0] == "PROC" {
                 guard fields.count == 4, let parent = Int(fields[2]), parent >= 0, parent <= 4_194_304,
-                      (names.contains(String(fields[3])) || (allowTemporaryTrial && ["trial-owner", "trial-menu-owne"].contains(String(fields[3])))),
+                      (names.contains(String(fields[3])) || (allowTemporaryTrial && ["trial-owner", "trial-menu-owne"].contains(String(fields[3]))) ||
+                       (allowHakchiTrial && ["retroarch-clove", "snes9x2010"].contains(String(fields[3])))),
                       index[pid] == nil, processes.count < 128 else { throw Invalid.frame }
                 index[pid] = processes.count
                 processes.append(Process(pid: pid, parent: parent, name: String(fields[3]), eventFDs: [], transitions: [:], options: []))
@@ -40,8 +41,11 @@ struct SNESNativeProcessSnapshot {
             } else if fields[0] == "OPT" {
                 guard fields.count == 3, let i = index[pid],
                       optionNames.contains(String(fields[2])) || (allowAdditionalOptions && isOptionName(fields[2])),
-                      processes[i].options.count < 64,
-                      processes[i].options.insert(String(fields[2])).inserted else { throw Invalid.frame }
+                      processes[i].options.count < 64 else { throw Invalid.frame }
+                let inserted = processes[i].options.insert(String(fields[2])).inserted
+                // The temporary Hakchi launcher appends its own RAM-only save
+                // options after the manager's options. Ordinary captures remain strict.
+                guard inserted || allowHakchiTrial else { throw Invalid.frame }
             } else { throw Invalid.frame }
         }
         return Self(processes: processes)
@@ -67,6 +71,13 @@ struct SNESNativeProcessSnapshot {
         command.replacingOccurrences(of: "|retroarch|hc-snes-superv)",
                                      with: "|retroarch|trial-owner|trial-menu-owne|hc-snes-superv)")
             .replacingOccurrences(of: "B=/mnt/swifthakchi/busybox", with: "B=/probe/busybox")
+    }
+    /// The kernel process name is limited to 15 characters, so both Hakchi
+    /// wrapper scripts appear as retroarch-clove. Paths and general argument
+    /// values are omitted; selected option names and transition FD numbers remain.
+    static var commandForHakchiTrial: String {
+        command.replacingOccurrences(of: "|retroarch|hc-snes-superv)",
+                                     with: "|retroarch|retroarch-clove|snes9x2010|trial-menu-owne|hc-snes-superv)")
     }
     static let command = #"""
     set -eu

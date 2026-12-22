@@ -1,14 +1,40 @@
 import Foundation
 import CryptoKit
+import os
 import SwiftHakchiCore
 
-struct SNESDataSnapshotReceipt: Sendable {
+struct SNESDataSnapshotReceipt: Codable, Equatable, Sendable {
     let directory: URL
     let manifestSHA256: String
 }
 
 /// Checked Mac bytes; this type has no write, erase, boot or restore operation.
 struct SNESDataSnapshotPackage: Sendable {
+    // A single synchronous rebuild can revisit the same large data backup many
+    // times through earlier installations. Check all bytes at both boundaries.
+    // Inside that interval check the exact manifest, source, and every file's
+    // identity and metadata on each visit. No cache crosses into USB operations.
+    private struct CheckedSnapshot: Sendable {
+        let package: SNESDataSnapshotPackage
+        let seal: SNESFirmwareSourceSeal
+    }
+    private typealias RebuildIndex = OSAllocatedUnfairLock<[URL: CheckedSnapshot]>
+    @TaskLocal private static var rebuildIndex: RebuildIndex?
+
+    static func duringJournalRebuild<T>(_ body: () throws -> T) throws -> T {
+        guard rebuildIndex == nil else { throw SNESDataSnapshotError.refused }
+        let index = RebuildIndex(initialState: [:])
+        let result = try $rebuildIndex.withValue(index, operation: body)
+        let snapshots = index.withLock { Array($0.values) }
+        for saved in snapshots {
+            try saved.seal.validate()
+            try saved.package.revalidate()
+        }
+        for saved in snapshots { try saved.seal.validate() }
+        try Task.checkCancellation()
+        return result
+    }
+
     let directory:URL, byteCount:Int, sha256:String
     let binding:SNESRuntimeBinding
     private let receipt:Data, hardwareID:String
@@ -97,15 +123,33 @@ struct SNESDataSnapshotPackage: Sendable {
         for (name,bytes) in ["stock.img":stock,"boot1.bin":boot1,"partitions.txt":partitions,"data-header.bin":header] {
             guard m.files[name]==BackupManifest.digest(bytes) else { throw SNESDataSnapshotError.refused }
         }
-        var full=SHA256()
-        for i in 0..<plan.chunkCount {
-            try Task.checkCancellation(); let name=SNESDataSnapshotPlan.name(i)
-            let bytes=try dir.read(name,maximum:SNESDataSnapshotPlan.maximumChunkBytes)
-            guard bytes.count==(try plan.range(i)).count,m.files[name]==BackupManifest.digest(bytes),i != 0 || bytes.prefix(2048)==header else { throw SNESDataSnapshotError.refused }
-            full.update(data:bytes)
+        let package = Self(directory:dir.url,byteCount:plan.byteCount,sha256:m.sha256,receipt:receipt,hardwareID:expectedHWID.lowercased(),binding:m.binding,validatedSource:source)
+        if let saved = rebuildIndex?.withLock({ $0[dir.url] }) {
+            guard saved.package.receipt == receipt else { throw SNESDataSnapshotError.refused }
+            try saved.seal.validate()
+        } else {
+            let seal = try rebuildIndex.map { _ in
+                try SNESFirmwareSourceSeal.capture(directories: [dir.url], files: [])
+            }
+            var full = SHA256()
+            for i in 0..<plan.chunkCount {
+                try Task.checkCancellation()
+                let name = SNESDataSnapshotPlan.name(i)
+                let bytes = try dir.read(name, maximum: SNESDataSnapshotPlan.maximumChunkBytes)
+                guard bytes.count == (try plan.range(i)).count, m.files[name] == BackupManifest.digest(bytes),
+                      i != 0 || bytes.prefix(2048) == header else { throw SNESDataSnapshotError.refused }
+                full.update(data: bytes)
+            }
+            guard full.finalize().map({ String(format: "%02x", $0) }).joined() == m.sha256 else { throw SNESDataSnapshotError.refused }
+            if let seal, let index = rebuildIndex {
+                try seal.validate()
+                try index.withLock { entries in
+                    guard entries[dir.url] == nil else { throw SNESDataSnapshotError.refused }
+                    entries[dir.url] = CheckedSnapshot(package: package, seal: seal)
+                }
+            }
         }
-        guard full.finalize().map({ String(format:"%02x",$0) }).joined()==m.sha256 else { throw SNESDataSnapshotError.refused }
         try dir.check(); try source?.revalidate(); try dir.check()
-        return .init(directory:dir.url,byteCount:plan.byteCount,sha256:m.sha256,receipt:receipt,hardwareID:expectedHWID.lowercased(),binding:m.binding,validatedSource:source)
+        return package
     }
 }

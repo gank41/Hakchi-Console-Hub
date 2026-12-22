@@ -130,6 +130,9 @@ struct ContentView: View {
                                session: appState.deviceManager.sessionID)
                 .environmentObject(appState)
         }
+        .sheet(isPresented: $appState.showGenesisSetup, onDismiss: { appState.isPreparingSync = false }) {
+            GenesisSetupView(usb: appState.genesisSyncRequested).environmentObject(appState)
+        }
         .sheet(isPresented: $appState.showSNESLibrarySync) {
             SNESLibrarySyncView(originalsOnly: appState.snesLibraryOriginalsOnly).environmentObject(appState)
         }
@@ -425,6 +428,13 @@ struct ActionBarView: View {
 
                 FirmwareActionInfo(title: "Set Up SNES", explanation:
                     "Start by saving the current startup software and checking the console. Follow the separate reviews for each update. This first-time setup flow has not yet been tested on a new SNES.")
+            } else if config.lastConsoleType == .megaDrive {
+                Button { appState.reviewGenesis() } label: {
+                    Label("Set Up Genesis…", systemImage: "cpu")
+                }
+                .buttonStyle(ActionButtonStyle(role: .primary, compact: true))
+                .disabled(!appState.canReviewGenesis)
+                .help("Check your first-generation Sega Mini and back up its data to your Mac.")
             } else {
                 Button {
                     appState.requestFlash(.installHakchi)
@@ -503,11 +513,11 @@ struct ActionBarView: View {
             Button {
                 appState.reviewLibrarySync()
             } label: {
-                Label("Sync Library", systemImage: "arrow.triangle.2.circlepath")
+                Label(config.lastConsoleType == .megaDrive ? "Sync to USB Drive…" : "Sync Library", systemImage: "arrow.triangle.2.circlepath")
             }
             .buttonStyle(ActionButtonStyle(compact: true))
-            .disabled(!appState.canReviewLibrarySync)
-            .help("Review changes to the connected console's game library before syncing")
+            .disabled(!appState.canRequestSync)
+            .help(config.lastConsoleType == .megaDrive ? "Make a separate USB menu for a Sega Mini with Hakchi." : "Review changes to the connected console's game library before syncing")
 
             Button {
                 appState.showRecoveryReadiness = true

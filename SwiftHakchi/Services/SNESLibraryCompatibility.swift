@@ -80,7 +80,7 @@ struct SNESLibraryCompatibility: Sendable {
             guard issue != nil else { return nil }
             switch readiness {
             case .appSupportNeeded:
-                return "The app needs additional emulator support for this game. Leave it on your Mac for now; you do not need to change its technical settings."
+                return "This game may need a different player. You can try eligible games with the option in Sync Library, but they may not start, play correctly or save progress. Some files still need more support."
             case .notStandalone:
                 return "Super Game Boy is software for a Game Boy cartridge adapter. It cannot be played as a standalone SNES game."
             case .fileCheck:
@@ -94,7 +94,10 @@ struct SNESLibraryCompatibility: Sendable {
         }
         var needsDecision: Bool { evidence == .possible }
     }
-    let rows: [Row], stockCodes: Set<String>
+    let rows: [Row], stockCodes: Set<String>, stockPayloadSHA256: [String: String]
+    init(rows: [Row], stockCodes: Set<String>, stockPayloadSHA256: [String: String] = [:]) {
+        self.rows = rows; self.stockCodes = stockCodes; self.stockPayloadSHA256 = stockPayloadSHA256
+    }
     static func failure(_ message: String) -> SyncPlanError { .invalidInput(message) }
     /// Local library classification uses the same ROM checks as sync review.
     /// It does not change selection or establish that a game will play.
@@ -110,7 +113,7 @@ struct SNESLibraryCompatibility: Sendable {
         }
         return result
     }
-    private static func inspect(_ game: Game) -> (source: SNESLibraryROMSource?, prepared: SNESCanoeImage.Result?, issue: String?, preparationError: SNESCanoeImage.PreparationError?) {
+    private static func inspect(_ game: Game, allowCompatibilityReview: Bool = false) -> (source: SNESLibraryROMSource?, prepared: SNESCanoeImage.Result?, issue: String?, preparationError: SNESCanoeImage.PreparationError?) {
         do {
             let directory = URL(fileURLWithPath: game.romPath, isDirectory: true).standardizedFileURL
             guard directory.lastPathComponent == game.code else { throw RestoreDirectory.failure() }
@@ -118,14 +121,14 @@ struct SNESLibraryCompatibility: Sendable {
             let names = try parent.names().filter { ["sfc", "smc"].contains(URL(fileURLWithPath: $0).pathExtension.lowercased()) }
             guard names.count == 1, let name = names.first else { throw RestoreDirectory.failure() }
             let captured = try SNESLibraryROMSource.capture(directory: directory, filename: name)
-            do { return (captured.0, try SNESCanoeImage.prepare(rom: captured.1), nil, nil) }
+            do { return (captured.0, try SNESCanoeImage.prepare(rom: captured.1, allowCompatibilityReview: allowCompatibilityReview), nil, nil) }
             catch let error as SNESCanoeImage.PreparationError { return (captured.0, nil, error.localizedDescription, error) }
         } catch {
             return (nil, nil, "The ROM file needs review. Keep one ordinary, uncompressed .sfc or .smc file and prepare again.", nil)
         }
     }
     @MainActor static func review(games: [Game], originals: SNESOriginalGamesFrame,
-                                  stockPayloadSHA256: [String: String] = [:]) throws -> Self {
+                                  stockPayloadSHA256: [String: String] = [:], allowCompatibilityReview: Bool = false) throws -> Self {
         let stock = Set(originals.entries.map(\.code))
         guard !stock.isEmpty, games.count <= 256, Set(games.map(\.code)).count == games.count,
               games.allSatisfy({ $0.source == .local && $0.consoleType == .snesUsa &&
@@ -146,7 +149,7 @@ struct SNESLibraryCompatibility: Sendable {
         var rows: [Row] = [], total = 0
         for game in games {
             try Task.checkCancellation()
-            let inspection = inspect(game)
+            let inspection = inspect(game, allowCompatibilityReview: allowCompatibilityReview)
             let source = inspection.source, prepared = inspection.prepared, preparationError = inspection.preparationError
             var issue = inspection.issue
             total += prepared?.data.count ?? 0
@@ -164,7 +167,7 @@ struct SNESLibraryCompatibility: Sendable {
             } catch { issue = "This cheat copy's source information needs review. Reopen Cheat Codes before syncing." }
             rows.append(.init(game: game, source: source, prepared: prepared, issue: issue, matches: matches, evidence: evidence, preparationError: preparationError))
         }
-        return .init(rows: rows, stockCodes: stock)
+        return .init(rows: rows, stockCodes: stock, stockPayloadSHA256: stockPayloadSHA256)
     }
     func resolvedCodes(selected: Set<String>, decisions: [String: Resolution]) throws -> Set<String> {
         let byCode = Dictionary(uniqueKeysWithValues: rows.map { ($0.game.code, $0) })

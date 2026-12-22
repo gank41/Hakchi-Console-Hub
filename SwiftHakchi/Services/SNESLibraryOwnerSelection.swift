@@ -6,7 +6,7 @@ enum SNESLibraryOwnerSelection {
         resolve: @Sendable (SNESLibraryInstallationReference) async throws -> (Owner, UInt16),
         discover: @Sendable () async throws -> SNESLibraryInstallationReference?) async throws -> (reference: SNESLibraryInstallationReference, owner: Owner) {
         try Task.checkCancellation()
-        guard [0x6a04, 0x6a05, 0x6a06, 0x6a07, 0x6a08, 0x6a09, 0x6a0a, 0x6a0b].contains(deviceVersion) else { throw SNESLibraryInstallation.failure() }
+        guard [0x6a04, 0x6a05, 0x6a06, 0x6a07, 0x6a08, 0x6a09, 0x6a0a, 0x6a0b, 0x6a0c, 0x6a0d, 0x6a0e, 0x6a0f].contains(deviceVersion) else { throw SNESLibraryInstallation.failure() }
         if let cached {
             try cached.validate()
             // A damaged source is an error, not a reason to silently substitute another record.

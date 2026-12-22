@@ -4,7 +4,7 @@ import SwiftHakchiCore
 @testable import SwiftHakchi
 
 struct SNESLibraryStartupScriptsTests {
-    @Test(arguments: ["valid", "valid-smc", "valid-smc-header", "wrong-game", "wrong-helper", "wrong-kind", "changed-object"])
+    @Test(arguments: ["valid", "valid-smc", "valid-smc-header", "wrong-game", "wrong-helper", "wrong-kind", "changed-object", "module-valid", "module-wrong-helper", "module-changed-object", "module-missing-support", "module-bad-support", "module-direct", "module-direct-other-title", "module-direct-old-loader"])
     func offlineCompatibilityVerifierChecksTheWholeMenu(_ fault: String) async throws {
         let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
         let (menu, originals, code) = try await MainActor.run {
@@ -33,7 +33,7 @@ struct SNESLibraryStartupScriptsTests {
                 selected: Set(review.rows.map { $0.game.code }), structure: .init(mode: .stockRootPagesEqual), order: .title)
             let art = SNESLibraryMenu.NavigationArtwork(more: oneGameSyntheticArt(), back: oneGameSyntheticArt(), custom: [:])
             let candidate = try draft.compatibilityMenuCandidate(sessions: [first.game.code: Data([7] + Array(repeating: 0, count: 15))], epoch: 4, artwork: art)
-            return (try candidate.withNativeArtwork(), originals, first.game.code)
+            return (try (fault.hasPrefix("module-") ? candidate.withHakchiModuleLauncher(direct: fault.hasPrefix("module-direct")) : candidate).withNativeArtwork(), originals, first.game.code)
         }
         let namespace = root.appendingPathComponent("console"), base = namespace.appendingPathComponent("menus/" + menu.id.uuidString)
         func put(_ url: URL, _ data: Data) throws {
@@ -49,9 +49,15 @@ struct SNESLibraryStartupScriptsTests {
         var manifest = try SNESLibraryStartupScripts.compatibilityCandidateManifest(for: menu)
         let placement = try #require(menu.description.placements.first { $0.code == code })
         let desktop = String(format: "pages/%03d/%@/%@.desktop", placement.page, code, code)
-        if fault == "wrong-game" || fault == "wrong-helper" {
+        if fault == "module-direct-other-title" {
             let original = try #require(menu.files[desktop]), text = String(decoding: original, as: UTF8.self)
-            let modified = fault == "wrong-game" ? text.replacingOccurrences(of: "--game " + code, with: "--game CLV-U-ZZZZZ") : text.replacingOccurrences(of: "/mnt/swifthakchi/hc-snes-superv", with: "/mnt/swifthakchi/unverified")
+            let bad = text.replacingOccurrences(of: SNESDirectModuleLauncher.path + " " + code + " ", with: SNESDirectModuleLauncher.path + " CLV-U-ZZZZZ ")
+            #expect(bad != text)
+            try put(base.appendingPathComponent(desktop), Data(bad.utf8))
+            manifest = Data(String(decoding: manifest, as: UTF8.self).replacingOccurrences(of: BackupManifest.digest(original), with: BackupManifest.digest(Data(bad.utf8))).utf8)
+        } else if fault == "wrong-game" || fault == "wrong-helper" || fault == "module-wrong-helper" {
+            let original = try #require(menu.files[desktop]), text = String(decoding: original, as: UTF8.self)
+            let modified = fault == "wrong-game" ? text.replacingOccurrences(of: "--game " + code, with: "--game CLV-U-ZZZZZ") : fault == "module-wrong-helper" ? text.replacingOccurrences(of: "/mnt/swifthakchi/hakchi-module/bin/snes9x2010", with: "/bin/unverified") : text.replacingOccurrences(of: "/mnt/swifthakchi/hc-snes-superv", with: "/mnt/swifthakchi/unverified")
             #expect(modified != text)
             let bytes = Data(modified.utf8); try put(base.appendingPathComponent(desktop), bytes)
             let before = "FILE \(desktop) \(original.count) \(BackupManifest.digest(original))"
@@ -60,7 +66,7 @@ struct SNESLibraryStartupScriptsTests {
         } else if fault == "wrong-kind" {
             let before = " \(code) compat ", value = String(decoding: manifest, as: UTF8.self)
             #expect(value.contains(before)); manifest = Data(value.replacingOccurrences(of: before, with: " \(code) import ").utf8)
-        } else if fault == "changed-object" {
+        } else if fault == "changed-object" || fault == "module-changed-object" {
             let rom = try #require(placement.rom), bytes = try #require(menu.objects[rom])
             var changed = bytes; changed[0] ^= 1; try put(namespace.appendingPathComponent("objects/" + rom), changed)
         }
@@ -75,7 +81,12 @@ struct SNESLibraryStartupScriptsTests {
           *) exec "$@";;
         esac
         """.utf8)); try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bb.path)
-        let script = try SNESLibraryStartupScripts.experimentalCompatibilityVerifier().replacingOccurrences(of: "/mnt/swifthakchi/busybox", with: bb.path)
+        if fault.hasPrefix("module-") && fault != "module-missing-support" {
+            let loader = root.appendingPathComponent("hakchi-module-loader")
+            try put(loader, Data((fault == "module-bad-support" ? "exit 1\n" : "exit 0\n").utf8))
+        }
+        let verifier = try fault.hasPrefix("module-direct") && fault != "module-direct-old-loader" ? SNESLibraryStartupScripts.directModuleVerifier() : (fault.hasPrefix("module-") ? SNESLibraryStartupScripts.hakchiModuleVerifier() : SNESLibraryStartupScripts.experimentalCompatibilityVerifier())
+        let script = verifier.replacingOccurrences(of: "/mnt/swifthakchi/busybox", with: bb.path)
             .replacingOccurrences(of: SNESLibraryMenu.namespace, with: namespace.path).replacingOccurrences(of: "/usr/share/games", with: stockRoot.path)
             .replacingOccurrences(of: #"icon="$N/objects/$art""#, with: #"icon=""# + SNESLibraryMenu.namespace + #"/objects/$art""#)
             .replacingOccurrences(of: #"icon="$large""#, with: #"icon=""# + SNESLibraryMenu.namespace + #"/menus/$id/pages/$page/$code/$code.png""#)
@@ -84,7 +95,7 @@ struct SNESLibraryStartupScriptsTests {
         let process = Process(), output = Pipe(), error = Pipe(); process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = [file.path]; process.standardOutput = output; process.standardError = error
         try process.run(); let stdout = output.fileHandleForReading.readDataToEndOfFile(), stderr = error.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
-        if ["valid", "valid-smc", "valid-smc-header"].contains(fault) { #expect(process.terminationStatus == 0, "\(String(decoding: stderr, as: UTF8.self))"); #expect(String(decoding: stdout, as: UTF8.self) == base.path + "/pages/000\n") }
+        if ["valid", "valid-smc", "valid-smc-header", "module-valid", "module-direct"].contains(fault) { #expect(process.terminationStatus == 0, "\(String(decoding: stderr, as: UTF8.self))"); #expect(String(decoding: stdout, as: UTF8.self) == base.path + "/pages/000\n") }
         else { #expect(process.terminationStatus != 0) }
         if fault == "valid", let execPath = ProcessInfo.processInfo.environment["HC_COMPAT_MENU_EXEC_FIXTURE"],
            let romPath = ProcessInfo.processInfo.environment["HC_COMPAT_MENU_ROM_FIXTURE"] {

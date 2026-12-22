@@ -134,7 +134,7 @@ struct SNESStartupRestorePreparationView: View {
                 case .readbackVerified: step = .returnAfterRestore
                 case .menuAccepted: step = .complete
                 case .writeIntent, .uncertain: step = .uncertain
-                case .stoppedBeforeWrite, .startupVerified: step = .stopped
+                case .unchangedVerified, .stoppedBeforeWrite, .startupVerified: step = .stopped
                 }
             } catch {
                 self.error = "The saved restore could not be checked. If it stopped while writing, keep power and USB connected and do not restart or retry."

@@ -241,7 +241,7 @@ struct SNESLibraryReplacement: Sendable {
         if let original = originals.entries.first(where: { $0.code == code }),
            let desktop = original.files.first(where: { $0.name == code + ".desktop" }),
            let title = try? SNESOneGameMenu.fields(desktop.data)["name"], !title.isEmpty { return title }
-        if let menu, let placement = menu.description.placements.first(where: { $0.code == code && $0.kind == "import" }) {
+        if let menu, let placement = menu.description.placements.first(where: { $0.code == code && ["import", "compat"].contains($0.kind) }) {
             let path = String(format: "pages/%03d/%@/%@.desktop", placement.page, code, code)
             if let desktop = menu.files[path], let title = try? SNESOneGameMenu.fields(desktop)["name"], !title.isEmpty { return title }
         }
@@ -302,7 +302,7 @@ struct SNESLibraryReplacement: Sendable {
     private static func importedGames(_ menu: SNESLibraryMenu?) throws -> [String: GameIdentity] {
         guard let menu else { return [:] }
         var result: [String: GameIdentity] = [:]
-        for placement in menu.description.placements where placement.kind == "import" {
+        for placement in menu.description.placements where ["import", "compat"].contains(placement.kind) {
             guard let rom = placement.rom, result[placement.code] == nil else { throw SNESLibraryInventory.failure() }
             let path = String(format: "pages/%03d/%@/%@.desktop", placement.page, placement.code, placement.code)
             guard let desktop = menu.files[path], let launch = try SNESOneGameMenu.fields(desktop)["exec"], !launch.isEmpty else {
@@ -358,7 +358,7 @@ struct SNESLibraryRestore: Sendable {
         }
         let restored = try rebuild(saved, originals: originals, id: id)
         var codes = Set(originals.entries.map(\.code))
-        if let menu = restored.menu { codes.formUnion(menu.description.placements.filter { $0.kind == "import" }.map(\.code)) }
+        if let menu = restored.menu { codes.formUnion(menu.description.placements.filter { ["import", "compat"].contains($0.kind) }.map(\.code)) }
         let profiles = inventory.files.filter { $0.path.hasPrefix("clover/profiles/") }.sorted { $0.path < $1.path }
         var saves: [SNESLibraryInventory.File] = [], unmatched: [String] = []
         for file in profiles {
@@ -386,15 +386,16 @@ struct SNESLibraryRestore: Sendable {
             for record in description.objects {
                 let bytes = try saved.read(path: "objects/" + record.name)
                 if record.name.hasSuffix(".sfrom") {
-                    guard bytes.count >= 96, try SNESCanoeImage.prepare(rom: Data(bytes[48..<(bytes.count-48)])).data == bytes else { throw SNESLibraryMenu.failure() }
+                    guard bytes.count >= 96, try SNESCanoeImage.prepare(rom: Data(bytes[48..<(bytes.count-48)]), allowCompatibilityReview: true).data == bytes else { throw SNESLibraryMenu.failure() }
                 }
                 objects[record.name] = bytes
             }
             let old = try make(description, files: files, objects: objects)
             try old.validate()
-            guard try saved.read(path: "menus/\(oldID.uuidString)/menu.manifest") == SNESLibraryStartupScripts.manifest(for: old) else { throw SNESLibraryMenu.failure() }
+            let expectedWire = try description.version == 6 ? SNESLibraryStartupScripts.compatibilityCandidateManifest(for: old) : SNESLibraryStartupScripts.manifest(for: old)
+            guard try saved.read(path: "menus/\(oldID.uuidString)/menu.manifest") == expectedWire else { throw SNESLibraryMenu.failure() }
             try validateStock(old, originals: originals)
-            if description.version==2 {
+            if [2,6].contains(description.version) {
                 let oldPrefix="Icon="+old.consoleRoot+"/",newPrefix="Icon="+SNESLibraryMenu.namespace+"/menus/"+id.uuidString+"/"
                 for path in files.keys where path.hasSuffix(".desktop") {
                     guard let raw=files[path],let text=String(data:raw,encoding:.utf8) else {throw SNESLibraryMenu.failure()}

@@ -51,7 +51,7 @@ actor SyntheticSNESDiscardDevice: SNESLibraryDiscardDevice {
         if fault == "lost-response" { throw LegacyInspectionError.timeout }
         let request = try SNESLibraryCleanupCommands.remove(scope: scope, preview: preview, runtimeSHA256: String(repeating: "b", count: 64), challenge: permit.challenge)
         return try .init(plan: plan, scope: scope, preview: preview, permit: permit, request: request,
-            raw: fault == "bad-receipt" ? request.receipt + Data([10]) : request.receipt, after: gone, inventory: inventory)
+            raw: fault == "bad-receipt" ? request.receipt + Data([10]) : request.receipt, after: gone, inventory: inventory.newTestObservation())
     }
     func disconnect() { closes += 1 }
     func counts() -> (removes: Int, closes: Int) { (removes, closes) }

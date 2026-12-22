@@ -38,8 +38,12 @@ enum SNESLibraryInventoryCommands {
         device=$("$B" stat -c '%d' /var/lib)
         data_directory() { directory "$1"; test "$("$B" stat -c '%d' "$1")" = "$device"; }
         no_game() {
-          for program in canoe-shvc clover-canoe-shvc clover-kachikachi kachikachi retroarch hc-snes-superv; do
-            test -z "$("$B" pidof "$program" || :)" || return 83
+          for program in canoe-shvc clover-canoe-shvc clover-kachikachi kachikachi retroarch hc-snes-superv trial-menu-owne trial-menu-owner; do
+            if _hc_pid_output=$("$B" pidof "$program" 2>/dev/null); then
+              return 83
+            else
+              _hc_pid_status=$?; test "$_hc_pid_status" = 1 && test -z "$_hc_pid_output" || return 83
+            fi
           done
           pid=$("$B" pidof clover-mcp);case "$pid" in ''|*[!0-9]*) return 83;; esac
           test "$pid" -gt 1 && test "$("$B" readlink -f "/proc/$pid/exe")" = /usr/bin/clover-mcp
@@ -99,6 +103,7 @@ enum SNESLibraryInventoryCommands {
       name=${p##*/};test "$bytes" -gt 0
       case "$name" in
         *.sfrom) stem=${name%.sfrom};test "$stem" = "$hash";test "$bytes" -le 4194400;;
+        *.sfc|*.smc) stem=${name%.*};test "$stem" = "$hash";test "$bytes" -le 4194816;;
         *_small.png) stem=${name%_small.png};test "$bytes" -le 262144;;
         *.png) stem=${name%.png};test "$bytes" -le 262144;;
         *) exit 1;;

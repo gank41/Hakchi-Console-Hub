@@ -3,6 +3,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 configuration="${1:-release}"
 case "$configuration" in debug|release) ;; *) printf 'Usage: %s [debug|release]\n' "$0" >&2; exit 2 ;; esac
+python3 scripts/check-snes-direct-recovery-inputs.py
 # The helper has its own build cache and never launches during packaging.
 nes_assistant_log="$(mktemp "${TMPDIR:-/tmp}/nes-assistant-build.XXXXXX")"
 if ! scripts/build-recovery-assistant.sh > "$nes_assistant_log" 2>&1; then cat "$nes_assistant_log"; exit 1; fi
@@ -28,12 +29,15 @@ cp "$bin_path/SwiftHakchi" "$app/Contents/MacOS/SwiftHakchi"
 if [[ "$configuration" == release ]]; then strip -S "$app/Contents/MacOS/SwiftHakchi"; fi
 cp Info.plist "$app/Contents/Info.plist"
 mkdir -p "$app/Contents/Helpers"
-ditto "$nes_assistant_app" "$app/Contents/Helpers/NES Recovery Assistant.app"
+ditto --norsrc --noextattr "$nes_assistant_app" "$app/Contents/Helpers/NES Recovery Assistant.app"
+# Only clear metadata on the new packaging copy. Finder can add attributes
+# to nested bundles even when ditto omits them from the source.
+/usr/bin/xattr -crs "$app/Contents/Helpers/NES Recovery Assistant.app"
 codesign --verify --strict "$app/Contents/Helpers/NES Recovery Assistant.app"
 cp SwiftHakchi/Resources/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 for bundle in "$bin_path"/*.bundle; do
     [[ -d "$bundle" ]] || continue
-    ditto "$bundle" "$app/Contents/Resources/$(basename "$bundle")"
+    ditto --norsrc --noextattr "$bundle" "$app/Contents/Resources/$(basename "$bundle")"
 done
 # Explicit private builds can carry a reviewed offline snapshot. Source data stays
 # outside the repository; ordinary public builds do not redistribute downloads.
@@ -42,7 +46,9 @@ if [[ -n "${SWIFTHAKCHI_PERSONAL_CATALOGS:-}" ]]; then
     /usr/libexec/PlistBuddy -c 'Add :SwiftHakchiPersonalCatalogs bool true' "$app/Contents/Info.plist"
 fi
 [[ -d "$app/Contents/Resources/SwiftHakchi_SwiftHakchi.bundle" ]]
+python3 scripts/check-release-compatibility-resources.py "$app"
 plutil -lint "$app/Contents/Info.plist"
+/usr/bin/xattr -crs "$app"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
 latest="$build_root/Latest.app"

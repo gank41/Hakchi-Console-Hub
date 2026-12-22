@@ -18,6 +18,33 @@ struct SNESLibraryCapacity: Sendable {
     let canFit: Bool
     static func project(menu: SNESLibraryMenu, inventory: Inventory?, expectedContext: String, now: Date = Date(),
                         verifiedReclaimableBytes: Int64 = 0) throws -> Self {
+        try project(menu: menu, inventory: inventory, expectedContext: expectedContext, now: now,
+                    verifiedReclaimableBytes: verifiedReclaimableBytes, moduleCandidate: false)
+    }
+    static func projectReviewed(menu: SNESLibraryMenu, inventory: Inventory?, expectedContext: String, now: Date = Date(), deviceVersion: UInt16 = 0x6a0c) throws -> Self {
+        if menu.description.version == 6 {
+            let base = try projectCompatibilityCandidate(menu: menu, inventory: inventory, expectedContext: expectedContext, now: now)
+            guard let inventory else { throw SNESLibraryMenu.failure() }
+            // Reserve the full optional runtime even if an earlier transfer may
+            // already have installed it; the live inventory does not track it.
+            guard !menu.usesDirectModulePlayer || SNESHakchiModuleRuntime.directDevices.contains(deviceVersion) else { throw SNESLibraryMenu.failure() }
+            let blocks = (Int64(SNESHakchiModuleRuntime.packageBytes(deviceVersion: deviceVersion)) + inventory.blockSize - 1) / inventory.blockSize
+            let moduleBytes = blocks * inventory.blockSize
+            let needed = base.neededToCopy + moduleBytes
+            return .init(newObjectBytes: base.newObjectBytes, newAllocatedBytes: base.newAllocatedBytes + moduleBytes,
+                         neededToCopy: needed, freeAfterFinishing: base.freeAfterFinishing - moduleBytes,
+                         reserveBytes: base.reserveBytes, canFit: needed <= inventory.freeBytes)
+        }
+        return try project(menu: menu, inventory: inventory, expectedContext: expectedContext, now: now)
+    }
+    static func projectCompatibilityCandidate(menu: SNESLibraryMenu, inventory: Inventory?, expectedContext: String,
+                                              now: Date = Date()) throws -> Self {
+        guard menu.description.version == 6 else { throw SNESLibraryMenu.failure() }
+        return try project(menu: menu, inventory: inventory, expectedContext: expectedContext, now: now,
+                           verifiedReclaimableBytes: 0, moduleCandidate: true)
+    }
+    private static func project(menu: SNESLibraryMenu, inventory: Inventory?, expectedContext: String, now: Date,
+                                verifiedReclaimableBytes: Int64, moduleCandidate: Bool) throws -> Self {
         try menu.validate()
         guard let live = inventory, SNESDataSnapshotChunk.isDigest(expectedContext), live.contextSHA256 == expectedContext,
               (0...60).contains(now.timeIntervalSince(live.measuredAt)), live.freeBytes >= 0,
@@ -35,18 +62,21 @@ struct SNESLibraryCapacity: Sendable {
             guard !result.overflow else { throw SNESLibraryMenu.failure() }; return result.partialValue
         }
         for (name, record) in live.objects {
-            try record.validate()
+            // A previous experimental menu may have left ordinary ROM files
+            // in the content-addressed pool; they are inert inventory even
+            // when the new menu uses only the stock emulator.
+            try record.validate(allowCompatibility: true)
             guard name == record.name else { throw SNESLibraryMenu.failure() }
         }
         guard live.namespaceReady || (live.objects.isEmpty && !live.descriptionStoreReady) else { throw SNESLibraryMenu.failure() }
         var newObjects: Int64 = 0
         for record in menu.objectRecords {
-            try record.validate()
+            try record.validate(allowCompatibility: moduleCandidate)
             if let existing = live.objects[record.name] {
                 guard existing == record else { throw SNESLibraryMenu.failure() }
             } else { newObjects = try add(newObjects, allocated(Int64(record.byteCount))) }
         }
-        let wire = try SNESLibraryStartupScripts.manifest(for: menu)
+        let wire = try moduleCandidate ? SNESLibraryStartupScripts.compatibilityCandidateManifest(for: menu) : SNESLibraryStartupScripts.manifest(for: menu)
         var menuBytes = try add(allocated(Int64(menu.manifest.count)), allocated(Int64(wire.count)))
         for file in menu.description.files { menuBytes = try add(menuBytes, allocated(Int64(file.byteCount))) }
         // The new menu/pages directories plus every screen and game/link directory.

@@ -17,6 +17,10 @@ actor PayloadService {
 
     private init() {}
 
+    private func log(_ message: String) {
+        FileHandle.standardError.write(Data(("[Payload] " + message + "\n").utf8))
+    }
+
     /// Offline recovery validation ignores all caches and uses only pinned bundled bytes.
     func recoveryEvidence() async throws -> RecoveryPayloadEvidence {
         try RecoveryPayloadValidator.validate(
@@ -42,7 +46,7 @@ actor PayloadService {
         if let cached = cachedFes1 { return cached }
         let data = try loadBundledResource("fes1", ext: "bin")
         cachedFes1 = data
-        print("[Payload] fes1.bin: \(data.count) bytes")
+        log("fes1.bin: \(data.count) bytes")
         return data
     }
 
@@ -51,7 +55,7 @@ actor PayloadService {
         if let cached = cachedUboot { return cached }
         let data = try extractFromHmod(path: "boot/uboot.bin")
         cachedUboot = data
-        print("[Payload] uboot.bin: \(data.count) bytes")
+        log("uboot.bin: \(data.count) bytes")
         return data
     }
 
@@ -62,7 +66,7 @@ actor PayloadService {
         if let cached = cachedBootImg { return cached }
         let data = try extractFromHmod(path: "boot/boot.img")
         cachedBootImg = data
-        print("[Payload] boot.img (from hmod): \(data.count) bytes")
+        log("boot.img (from hmod): \(data.count) bytes")
         return data
     }
 
@@ -71,7 +75,7 @@ actor PayloadService {
         if let cached = cachedBaseHmods { return cached }
         let data = try loadBundledResource("basehmods", ext: "tar")
         cachedBaseHmods = data
-        print("[Payload] basehmods.tar: \(data.count) bytes")
+        log("basehmods.tar: \(data.count) bytes")
         return data
     }
 
@@ -85,14 +89,14 @@ actor PayloadService {
         if FileManager.default.fileExists(atPath: cachedPath.path),
            let data = try? Data(contentsOf: cachedPath), !data.isEmpty {
             cachedHakchiHmod = data
-            print("[Payload] hakchi.hmod (cached): \(data.count) bytes")
+            log("hakchi.hmod (cached): \(data.count) bytes")
             return data
         }
 
         // Fall back to bundled
         let data = try loadBundledResource("hakchi", ext: "hmod")
         cachedHakchiHmod = data
-        print("[Payload] hakchi.hmod (bundled): \(data.count) bytes")
+        log("hakchi.hmod (bundled): \(data.count) bytes")
         return data
     }
 
@@ -133,7 +137,7 @@ actor PayloadService {
 
         // Try Bundle.main first
         if let url = Bundle.main.url(forResource: name, withExtension: ext) {
-            print("[Payload] Found \(filename) in Bundle.main")
+            log("Found \(filename) in Bundle.main")
             return try read(url)
         }
 
@@ -141,7 +145,7 @@ actor PayloadService {
         if let resBundle = Bundle.main.url(forResource: "SwiftHakchi_SwiftHakchi", withExtension: "bundle"),
            let nested = Bundle(url: resBundle),
            let url = nested.url(forResource: name, withExtension: ext) {
-            print("[Payload] Found \(filename) in nested SPM bundle")
+            log("Found \(filename) in nested SPM bundle")
             return try read(url)
         }
 
@@ -160,7 +164,7 @@ actor PayloadService {
         let spmBundle = execURL.appendingPathComponent("SwiftHakchi_SwiftHakchi.bundle")
             .appendingPathComponent(filename)
         if FileManager.default.fileExists(atPath: spmBundle.path) {
-            print("[Payload] Found \(filename) next to executable")
+            log("Found \(filename) next to executable")
             return try read(spmBundle)
         }
 
@@ -171,11 +175,11 @@ actor PayloadService {
             .appendingPathComponent("SwiftHakchi/Resources")
             .appendingPathComponent(filename)
         if FileManager.default.fileExists(atPath: sourceRes.path) {
-            print("[Payload] Found \(filename) in source Resources")
+            log("Found \(filename) in source Resources")
             return try read(sourceRes)
         }
 
-        print("[Payload] ERROR: \(filename) not found in any search path")
+        log("ERROR: \(filename) not found in any search path")
         throw PayloadError.resourceNotFound(filename)
     }
 }

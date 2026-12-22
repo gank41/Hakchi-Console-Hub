@@ -72,7 +72,7 @@ struct SNESLibraryInventory: Sendable {
         if path.hasPrefix("clover/") { return 16 * 1024 * 1024 }
         if path == "active-menu" || path == "legacy/active-menu" { return 256 }
         let parts = path.split(separator: "/").map(String.init)
-        if parts.count == 2, parts[0] == "objects" { return 4 * 1024 * 1024 + 96 }
+        if parts.count == 2, parts[0] == "objects" { return 4 * 1024 * 1024 + 512 }
         if parts.count == 2, parts[0] == "descriptions", parts[1].hasSuffix(".json") {
             _ = try uuid(String(parts[1].dropLast(5))); return 1024 * 1024
         }
@@ -144,8 +144,8 @@ struct SNESLibraryInventory: Sendable {
                 guard !exclusionSeen, let excludingIncompleteMenu, p[1] == excludingIncompleteMenu.uuidString else { throw Self.failure() }
                 exclusionSeen = true
             case "OBJECT":
-                let p = try fields(row, 4), n = try number(p[2], 1...Int64(4 * 1024 * 1024 + 96))
-                let record = SNESLibraryObjects.Record(name: p[1], byteCount: Int(n), sha256: p[3]); try record.validate()
+                let p = try fields(row, 4), n = try number(p[2], 1...Int64(4 * 1024 * 1024 + 512))
+                let record = SNESLibraryObjects.Record(name: p[1], byteCount: Int(n), sha256: p[3]); try record.validate(allowCompatibility: true)
                 guard ready || partial, objects.updateValue(record, forKey: p[1]) == nil, objects.count <= 2048 else { throw Self.failure() }
                 objectBytes += n; guard objectBytes <= 256 * 1024 * 1024 else { throw Self.failure() }
             case "MENU":

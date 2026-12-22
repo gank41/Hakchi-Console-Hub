@@ -25,14 +25,45 @@ enum SNESLibraryStartupScripts {
                     #"if(kind=="import" || kind=="compat") {\#n              expectedExec=kind=="import" ? "/usr/bin/clover-canoe-shvc -rom " root rom " --volume 100 -rollback-snapshot-period 600" : "/mnt/swifthakchi/hc-snes-superv --game " code " --rom " root rom\#n              if(fields["exec"]!=expectedExec"#)
         return script
     }
-    /// Mac-only description for the not-yet-supported compatibility runtime.
-    /// It does not authorize installation or alter the production manifest gate.
+    /// Candidate for a menu using Hakchi's Snes9x module. Installation and
+    /// the presence of the matching module must be checked separately.
+    static func hakchiModuleVerifier() throws -> String {
+        var script = try experimentalCompatibilityVerifier()
+        let old = #""/mnt/swifthakchi/hc-snes-superv --game " code " --rom " root rom"#
+        let new = #""/mnt/swifthakchi/hakchi-module/bin/snes9x2010 " root rom"#
+        guard script.components(separatedBy: old).count == 2,
+              script.contains("SWIFTHAKCHI_SNES_LIBRARY_V4"), script.contains("format==4"),
+              script.contains("format!=4"), script.contains(#"test "$format" = 4"#) else {
+            throw SNESLibraryMenu.failure()
+        }
+        script = script.replacingOccurrences(of: old, with: new)
+            .replacingOccurrences(of: "SWIFTHAKCHI_SNES_LIBRARY_V4", with: "SWIFTHAKCHI_SNES_LIBRARY_V6")
+            .replacingOccurrences(of: "format==4", with: "format==6")
+            .replacingOccurrences(of: "format!=4", with: "format!=6")
+            .replacingOccurrences(of: "format=4", with: "format=6")
+            .replacingOccurrences(of: #"test "$format" = 4"#, with: #"test "$format" = 6"#)
+        let format = #"case "$format" in SWIFTHAKCHI_SNES_LIBRARY_V1) format=1;;SWIFTHAKCHI_SNES_LIBRARY_V2) format=2;;SWIFTHAKCHI_SNES_LIBRARY_V6) format=6;;*) exit 1;;esac"#
+        guard script.components(separatedBy: format).count == 2 else { throw SNESLibraryMenu.failure() }
+        script = script.replacingOccurrences(of: format, with: format + "\n" + #"if test "$format" = 6; then "$B" sh "${B%/busybox}/hakchi-module-loader" --check; fi"#)
+        return script
+    }
+    /// This recipe accepts the separately named battery-save entry as well
+    /// as menus made for the original module. Direct entries have no slots.
+    static func directModuleVerifier() throws -> String {
+        let script = try hakchiModuleVerifier()
+        let old = #"if(fields["exec"]!=expectedExec || fields["path"]"#
+        let updated = #"if((fields["exec"]!=expectedExec && !(kind=="compat" && fields["savecount"]=="0" && fields["exec"]==("/mnt/swifthakchi/hakchi-module/bin/direct-snes9x2010 " code " " root rom))) || fields["path"]"#
+        guard script.components(separatedBy: old).count == 2 else { throw SNESLibraryMenu.failure() }
+        return script.replacingOccurrences(of: old, with: updated)
+    }
+
+    /// Formats compatibility candidates without authorizing a console operation.
     static func compatibilityCandidateManifest(for menu:SNESLibraryMenu)throws->Data {
-        guard menu.description.version == 4 else {throw SNESLibraryMenu.failure()}
+        guard [4,6].contains(menu.description.version) else {throw SNESLibraryMenu.failure()}
         return try encodeManifest(for:menu)
     }
     static func manifest(for menu: SNESLibraryMenu) throws -> Data {
-        guard [1, 2].contains(menu.description.version) else { throw SNESLibraryMenu.failure() }
+        guard [1, 2, 6].contains(menu.description.version) else { throw SNESLibraryMenu.failure() }
         return try encodeManifest(for:menu)
     }
     private static func encodeManifest(for menu:SNESLibraryMenu)throws->Data {
@@ -72,6 +103,14 @@ enum SNESLibraryStartupScripts {
         guard script.components(separatedBy: absent).count == 2, script.components(separatedBy: old).count == 2 else { throw SNESRuntimeBinding.failure() }
         script = script.replacingOccurrences(of: absent, with: "").replacingOccurrences(of: old, with: new)
         return script
+    }
+    /// Load the optional module after the console data volume is mounted.
+    /// If it is absent, the existing game menu can still start normally.
+    static func configurationWithHakchiModule() throws -> String {
+        let source = try configuration()
+        let marker = "if ! folder=$(\"$B\" sh \"$R/menu-route\"); then"
+        guard source.components(separatedBy: marker).count == 2 else { throw SNESRuntimeBinding.failure() }
+        return source.replacingOccurrences(of: marker, with: "\"$B\" sh \"$R/hakchi-module-loader\" || :\n" + marker)
     }
     /// Folder navigation changes only RAM state and the verified original menu processes.
     static let legacyChangePage = #"""

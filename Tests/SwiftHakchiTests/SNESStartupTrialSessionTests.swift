@@ -40,7 +40,7 @@ actor StartupTrialSessionFake:SNESStartupTrialIO {
 }
 @Suite(.serialized)
 struct SNESStartupTrialSessionTests {
-    @Test(arguments: [UInt16(0x6a04), UInt16(0x6a05), UInt16(0x6a0a), UInt16(0x6a0b)])
+    @Test(arguments: [UInt16(0x6a04), UInt16(0x6a05), UInt16(0x6a0a), UInt16(0x6a0b), UInt16(0x6a0c), UInt16(0x6a0d)])
     func fakeReportsMatchEachStartupLayout(_ version: UInt16) async throws {
         let expected = SNESStartupTrialExpectation(hwid: String(repeating: "1", count: 32),
             runtimeSHA256: String(repeating: "2", count: 64), wrapperSHA256: String(repeating: "3", count: 64),
@@ -50,7 +50,9 @@ struct SNESStartupTrialSessionTests {
         let report = try await fake.report(challenge: challenge)
         _ = try SNESStartupTrialReport(report, expected: expected, challenge: challenge)
         let running = StartupTrialSessionFake(expected: expected, fault: "none", booted: true)
-        #expect(await running.inventory().first?.deviceVersion == version)
+        let device = try #require(await running.inventory().first)
+        #expect(device.deviceVersion == version)
+        _ = try SNESStartupTrialUSBPolicy.nativeIdentity(device)
     }
     @Test @MainActor func savedReviewInspectionRequiresAnOpenSNESGuide() async throws {
         let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }

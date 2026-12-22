@@ -12,6 +12,7 @@ import SwiftHakchiCore
         #expect(throws: (any Error).self) { try SNESFirmwareMaterial.requireInstallableRecipe(13) }
         #expect(throws: (any Error).self) { try SNESFirmwareMaterial.requireInstallableRecipe(14) }
         #expect(throws: (any Error).self) { try SNESFirmwareMaterial.requireInstallableRecipe(15) }
+        #expect(throws: (any Error).self) { try SNESFirmwareMaterial.requireInstallableRecipe(16) }
     }
     @Test func parallelTrialOnlyUpgradesTheCurrentInstalledRecipe() {
         #expect(SNESStartupAdapterCandidate.allowsLibraryUpgrade(from: 10, to: 11))
@@ -25,8 +26,103 @@ import SwiftHakchiCore
         for previous in [9, 11, 12, 13] { #expect(!SNESStartupAdapterCandidate.allowsLibraryUpgrade(from: previous, to: 13)) }
         #expect(SNESStartupAdapterCandidate.allowsLibraryUpgrade(from: 10, to: 14))
         for previous in [9, 11, 12, 13, 14] { #expect(!SNESStartupAdapterCandidate.allowsLibraryUpgrade(from: previous, to: 14)) }
-        #expect(!SNESStartupAdapterCandidate.allowsLibraryUpgrade(from: 10, to: 15))
+        #expect(SNESStartupAdapterCandidate.allowsLibraryUpgrade(from: 10, to: 15))
+        for previous in [9, 11, 12, 13, 14, 15] { #expect(!SNESStartupAdapterCandidate.allowsLibraryUpgrade(from: previous, to: 15)) }
+        #expect(SNESStartupAdapterCandidate.allowsLibraryUpgrade(from: 10, to: 16))
+        for previous in [9, 11, 12, 13, 14, 15, 16] { #expect(!SNESStartupAdapterCandidate.allowsLibraryUpgrade(from: previous, to: 16)) }
         #expect(SNESStartupAdapterCandidate.allowsLibraryUpgrade(from: 4, to: 10))
+    }
+    @Test func moduleStartupCandidateUsesTheModuleVerifier() throws {
+        #expect(SNESStartupAdapterCandidate.managementVersion(for: 15) == 0x6a0c)
+        #expect(SNESStartupAdapterCandidate.managementVersion(for: 16) == 0x6a0d)
+        #expect(SNESStartupAdapterCandidate.managementVersion(for: 10) == 0x6a0b)
+        let verifier = try SNESStartupAdapterCandidate.libraryVerifier(for: 15)
+        #expect(verifier == (try SNESLibraryStartupScripts.hakchiModuleVerifier()))
+        #expect(try SNESStartupAdapterCandidate.libraryVerifier(for: 16) == verifier)
+        #expect(verifier.contains("SWIFTHAKCHI_SNES_LIBRARY_V6"))
+        #expect(verifier.contains("/mnt/swifthakchi/hakchi-module/bin/snes9x2010 "))
+        #expect(!verifier.contains("hc-snes-superv --game"))
+        #expect(throws: (any Error).self) { try SNESFirmwareMaterial.requireInstallableRecipe(15) }
+    }
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["HC_LOCAL_HMOD_DIRECTORY"] != nil))
+    func startupRecipesBindTheMatchingModulePackage() throws {
+        let path = try #require(ProcessInfo.processInfo.environment["HC_LOCAL_HMOD_DIRECTORY"])
+        let modules = try SNESHakchiModuleRelease.fromLocalModules(directory: URL(fileURLWithPath: path, isDirectory: true))
+        let old = try SNESStartupAdapterCandidate.moduleManifest(for: 15, modules: modules)
+        let updated = try SNESStartupAdapterCandidate.moduleManifest(for: 16, modules: modules)
+        #expect(BackupManifest.digest(old) == SNESHakchiModuleRuntime.manifestSHA256)
+        #expect(BackupManifest.digest(updated) == SNESHakchiModuleRuntime.savePublicationCandidateManifestSHA256)
+        let direct = try SNESStartupAdapterCandidate.moduleManifest(for: 17, modules: modules)
+        try SNESStartupAdapterCandidate.requireModuleManifest(direct, recipe: 17)
+        #expect(throws: (any Error).self) { try SNESStartupAdapterCandidate.requireModuleManifest(updated, recipe: 17) }
+        #expect(try SNESStartupAdapterCandidate.libraryVerifier(for: 17).contains(SNESDirectModuleLauncher.path))
+        #expect(try !SNESStartupAdapterCandidate.libraryVerifier(for: 16).contains(SNESDirectModuleLauncher.path))
+        #expect(try SNESStartupAdapterCandidate.moduleLoader(for: 17) == Data(SNESHakchiModuleRuntime.directModuleLoader().utf8))
+        try SNESStartupAdapterCandidate.requireModuleManifest(old, recipe: 15)
+        try SNESStartupAdapterCandidate.requireModuleManifest(updated, recipe: 16)
+        #expect(throws: (any Error).self) { try SNESStartupAdapterCandidate.requireModuleManifest(old, recipe: 16) }
+        #expect(throws: (any Error).self) { try SNESStartupAdapterCandidate.requireModuleManifest(updated, recipe: 15) }
+        let oldLoader = try SNESStartupAdapterCandidate.moduleLoader(for: 15)
+        let newLoader = try SNESStartupAdapterCandidate.moduleLoader(for: 16)
+        #expect(oldLoader == Data(SNESHakchiModuleRuntime.loader.utf8))
+        #expect(newLoader == Data(try SNESHakchiModuleRuntime.savePublicationCandidateLoader().utf8))
+        #expect(oldLoader != newLoader)
+        #expect(throws: (any Error).self) { try SNESStartupAdapterCandidate.moduleManifest(for: 14, modules: modules) }
+        #expect(throws: (any Error).self) { try SNESStartupAdapterCandidate.moduleLoader(for: 14) }
+    }
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["HC_SNES_CORRECTED_PARENT_COPY"] != nil && ProcessInfo.processInfo.environment["HC_LOCAL_HMOD_DIRECTORY"] != nil))
+    func correctedCandidateRebuildsFromAcceptedParentWithoutConsole() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let operation = URL(fileURLWithPath: try #require(env["HC_SNES_CORRECTED_PARENT_COPY"]))
+        let review = try #require(env["HC_SNES_CORRECTED_PARENT_REVIEW"])
+        let modules = try SNESHakchiModuleRelease.fromLocalModules(directory: URL(fileURLWithPath: try #require(env["HC_LOCAL_HMOD_DIRECTORY"]), isDirectory: true))
+        let pins = try PinnedFELInputs.load()
+        let inputs = RecoveryBootInputs(fes1: pins.fes1, uboot: pins.uboot, bootImage: pins.bootImage)
+        let journal = try await SNESFirmwareJournal.reopen(operation: operation, reviewSHA256: review, recovery: inputs)
+        let parent: SNESMenuStartupParent
+        do { parent = try await journal.verifiedSaveModuleStartupParent(modules: modules); try await journal.close() }
+        catch { try? await journal.close(); throw error }
+        let candidate = parent.candidate
+        #expect(candidate.libraryRecipeVersion == 16)
+        #expect(parent.installed.trial.candidate.libraryRecipeVersion == 10)
+        try parent.require(candidate)
+        let before = try LegacyBootImageBuilder.inspect(parent.activeImage), after = try LegacyBootImageBuilder.inspect(candidate.image)
+        #expect(before.kernel == after.kernel && before.header[64..<576] == after.header[64..<576])
+        let assets = Dictionary(uniqueKeysWithValues: after.archive.entries.map { ($0.name, $0.data) })
+        #expect(assets["swifthakchi/hakchi-module-loader"] == (try SNESStartupAdapterCandidate.moduleLoader(for: 16)))
+        #expect(assets["swifthakchi/hakchi-module-files.sha256"] == (try SNESStartupAdapterCandidate.moduleManifest(for: 16, modules: modules)))
+        let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
+        let store = try RecoveryBootSnapshotStore(root: root)
+        let saved = try await store.saveSNESStartupCandidate(candidate)
+        let reloaded = try SNESStartupAdapterCandidate.load(directory: saved)
+        try parent.require(reloaded)
+        #expect(reloaded.image == candidate.image && reloaded.libraryRecipeVersion == 16)
+        #expect(throws: (any Error).self) { try SNESFirmwareMaterial.requireInstallableRecipe(16) }
+    }
+    @Test func moduleStartupLoadsSupportBeforeChoosingTheGameMenu() throws {
+        let result = try SNESLibraryStartupScripts.configurationWithHakchiModule()
+        let loader = try #require(result.range(of: "\"$B\" sh \"$R/hakchi-module-loader\""))
+        let menu = try #require(result.range(of: "\"$B\" sh \"$R/menu-route\""))
+        #expect(loader.lowerBound < menu.lowerBound)
+        #expect(!result.contains("/swifthakchi/hakchi-module.tar"))
+    }
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["HC_SNES_CONCURRENT_PARENT_COPY"] != nil && ProcessInfo.processInfo.environment["HC_UPSTREAM_HMOD_ARCHIVE"] != nil))
+    func moduleStartupBindsToThePreviouslyAcceptedInstallation() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let operation = URL(fileURLWithPath: try #require(env["HC_SNES_CONCURRENT_PARENT_COPY"]))
+        let review = try #require(env["HC_SNES_CONCURRENT_PARENT_REVIEW"])
+        let pins = try PinnedFELInputs.load()
+        let inputs = RecoveryBootInputs(fes1: pins.fes1, uboot: pins.uboot, bootImage: pins.bootImage)
+        let modules = try SNESHakchiModuleRelease.extractOfficial(Data(contentsOf: URL(fileURLWithPath: try #require(env["HC_UPSTREAM_HMOD_ARCHIVE"]))))
+        let journal = try await SNESFirmwareJournal.reopen(operation: operation, reviewSHA256: review, recovery: inputs)
+        let parent: SNESMenuStartupParent
+        do { parent = try await journal.hakchiModuleStartupParent(modules: modules); try await journal.close() }
+        catch { try? await journal.close(); throw error }
+        #expect(parent.candidate.libraryRecipeVersion == 15)
+        try parent.require(parent.candidate)
+        #expect(throws: (any Error).self) { try SNESFirmwareMaterial.requireInstallableRecipe(15) }
+        let io = try MenuStartupPreflightFake(parent: parent, fault: "none")
+        _ = try await SNESStartupPreflightService(wait: {}).capture(candidate: parent.candidate, inputs: inputs, io: io, parent: parent)
     }
     @Test(.enabled(if: ProcessInfo.processInfo.environment["HC_SNES_PARALLEL_CANDIDATE"] != nil))
     func ramCandidateOnlyChangesTheVerifierAndItsIntegrityRecords() throws {

@@ -7,8 +7,9 @@ struct SNESFirmwareGuard:Sendable {
     private let seal:SNESFirmwareSourceSeal
     private let parent:SNESMenuStartupParent?
     private let restorationHistory:SNESFirmwareSourceSeal?
+    private var postTrialBackup: (package: SNESDataSnapshotPackage, seal: SNESFirmwareSourceSeal)?
     private init(id:UUID,reviewSHA256:String,seal:SNESFirmwareSourceSeal,parent:SNESMenuStartupParent?,restorationHistory:SNESFirmwareSourceSeal?){self.id=id;self.reviewSHA256=reviewSHA256;self.seal=seal;self.parent=parent;self.restorationHistory=restorationHistory}
-    static func prepare(_ material:SNESFirmwareMaterial, verified: SNESFirmwareVerifiedInputs? = nil)throws->Self {
+    static func prepare(_ material:SNESFirmwareMaterial, verified: SNESFirmwareVerifiedInputs? = nil, applyingUpgrade: Bool = false)throws->Self {
         let p=material.paths,c=material.trial.candidate,m=c.material
         guard let runtime=m.runtime.directoryURL else {throw SNESRuntimeBinding.failure()}
         let folders=[p.candidate,p.preflight,p.started,p.played,p.original].map {URL(fileURLWithPath:$0)} +
@@ -23,12 +24,22 @@ struct SNESFirmwareGuard:Sendable {
             try seal.requireFileDigest(current.directory.appendingPathComponent("manifest.json"), sha256: verified.currentData.manifestSHA256, maximum: 65536)
             try seal.validate()
         }
-        return .init(id:material.id,reviewSHA256:BackupManifest.digest(try material.planData()),seal:seal,parent:material.trial.evidence.parent,restorationHistory:material.restorationParentHistory)
+        var checked = Self(id:material.id,reviewSHA256:BackupManifest.digest(try material.planData()),seal:seal,parent:material.trial.evidence.parent,restorationHistory:material.restorationParentHistory)
+        if applyingUpgrade { checked.postTrialBackup = try material.checkedPostTrialBackup() }
+        try checked.validate()
+        return checked
     }
-    func validate()throws {try seal.validate();try parent?.validate();try restorationHistory?.validate()}
+    func validate()throws {try seal.validate();try parent?.validate();try restorationHistory?.validate();try postTrialBackup?.seal.validate()}
     func require(_ material:SNESFirmwareMaterial)throws {
         guard material.id==id,BackupManifest.digest(try material.planData())==reviewSHA256 else {throw SNESRuntimeBinding.failure()}
         try validate()
+    }
+    func currentDataForUpgrade(_ material: SNESFirmwareMaterial) throws -> SNESDataSnapshotPackage {
+        try require(material)
+        guard let receipt = material.paths.postTrialBackup else { return material.trial.candidate.backup }
+        guard let package = postTrialBackup?.package, package.directory.path == receipt.directory.path,
+              package.manifestSHA256 == receipt.manifestSHA256 else { throw SNESRuntimeBinding.failure() }
+        return package
     }
     /// Bind the guide's exact receipts to the identities held by this seal.
     func requireVerifiedInputs(_ inputs: SNESFirmwareVerifiedInputs, material: SNESFirmwareMaterial) throws {

@@ -22,10 +22,10 @@ import SwiftHakchiCore
         try await journal.discardUncertain()
         let check = try preview(scope, context: live.contextSHA256, gone: fault != "present", at: Date().addingTimeInterval(fault == "stale" ? -61 : 0))
         if fault == "gone" {
-            try await journal.recordInspectedDiscard(scope: scope, preview: check, inventory: plan.before)
+            try await journal.recordInspectedDiscard(scope: scope, preview: check, inventory: plan.before.newTestObservation())
             #expect(try await journal.phase() == .discarded)
         } else {
-            await #expect(throws: (any Error).self) { try await journal.recordInspectedDiscard(scope: scope, preview: check, inventory: plan.before) }
+            await #expect(throws: (any Error).self) { try await journal.recordInspectedDiscard(scope: scope, preview: check, inventory: plan.before.newTestObservation()) }
             #expect(try await journal.phase() == .discardUncertain)
         }
         try await journal.close()
@@ -60,7 +60,7 @@ import SwiftHakchiCore
                 await #expect(throws: (any Error).self) { try await journal.finishDiscard(scope: scope, preview: seen, receipt: receipt, after: preview(scope, context: live.contextSHA256, gone: true), inventory: live) }
                 try await journal.discardUncertain()
             } else {
-                try await journal.finishDiscard(scope: scope, preview: seen, receipt: receipt, after: preview(scope, context: live.contextSHA256, gone: true), inventory: plan.before)
+                try await journal.finishDiscard(scope: scope, preview: seen, receipt: receipt, after: preview(scope, context: live.contextSHA256, gone: true), inventory: plan.before.newTestObservation())
                 #expect(try await journal.phase() == .discarded)
             }
         }

@@ -53,6 +53,10 @@ extension SNESPreparationSource {
         try SNESDataSnapshotPlan(partitionSectors: StockRestorePartitions.dataSectors(String(decoding: partitions, as: UTF8.self)))
     }
 }
+struct SNESCurrentDataChanged: LocalizedError, Sendable {
+    var errorDescription: String? { "The SNES data has changed since this backup. Make a new backup to continue." }
+}
+
 /// Call only inside the coordinator's active recovery session. The context is not
 /// itself a session capability; this comparison is not an approval or write permit.
 enum SNESDataSnapshotLiveCheck {
@@ -78,7 +82,7 @@ enum SNESDataSnapshotLiveCheck {
         }
         try await checkLive()
         let challenge = UUID(), frame = try await connection.dataHash(challenge: challenge)
-        guard try SNESDataSnapshotChunk.fullHash(frame, challenge: challenge, count: plan.byteCount) == checked.sha256 else { throw SNESDataSnapshotError.refused }
+        guard try SNESDataSnapshotChunk.fullHash(frame, challenge: challenge, count: plan.byteCount) == checked.sha256 else { throw SNESCurrentDataChanged() }
         try checked.revalidate(); try await checkLive()
     }
 }

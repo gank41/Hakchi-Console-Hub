@@ -74,6 +74,36 @@ struct GameGenie16BitTests {
     }
 }
 extension GameGenieTests {
+    @Test func hakchiModuleMenuKeepsAnActualCheatCopyAndOriginalIntact() throws {
+        let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
+        let config = AppConfig.shared, oldPath = config.workspacePath, oldType = config.lastConsoleType, oldID = config.lastDeviceId
+        config.workspacePath = root.path; config.lastConsoleType = .snesUsa; config.lastDeviceId = ""
+        defer { config.workspacePath = oldPath; config.lastConsoleType = oldType; config.lastDeviceId = oldID }
+        let originalBytes = GameGenie16BitTests.snes(), input = root.appendingPathComponent("Example.sfc")
+        try originalBytes.write(to: input)
+        let manager = GameManagerService(); try manager.importROMs(urls: [input], consoleType: .snesUsa)
+        let original = try #require(manager.games.first), session = try GameGenieWorkflow.open(game: original, manager: manager)
+        var profile = try session.loadProfile()
+        profile.effects = [.init(name: "Test", codes: [GameGenieSNES.encode(address: 0x808123, value: 0x45)], enabled: true)]
+        let copy = try GameGenieVariantStore.save(session: session, profile: profile, manager: manager)
+        let originalURL = session.romURL, copyURL = URL(fileURLWithPath: copy.romPath).appendingPathComponent(copy.code + ".sfc")
+        let patched = try Data(contentsOf: copyURL)
+        #expect(patched != originalBytes)
+        let originals = try SNESLibraryCompatibilityTests().originals()
+        let base = try SNESLibraryCompatibility.review(games: [copy], originals: originals)
+        let row = try #require(base.rows.first)
+        let candidate = SNESLibraryCompatibility.Row(game: copy, source: row.source, prepared: nil,
+            issue: "Needs support", matches: [], evidence: .distinct, preparationError: .unsupportedCartridge)
+        let review = SNESLibraryCompatibility(rows: [candidate], stockCodes: base.stockCodes)
+        let draft = try SNESLibraryReviewDraft(review: review, originals: originals,
+            cache: SNESLibraryObjectCache.prepare(review: review), selected: [copy.code], structure: .init(), order: .title)
+        let art = SNESLibraryMenu.NavigationArtwork(more: oneGameSyntheticArt(), back: oneGameSyntheticArt(), custom: [:])
+        let menu = try draft.compatibilityMenuCandidate(sessions: [copy.code: Data([7] + Array(repeating: 0, count: 15))], epoch: 4, artwork: art, useHakchiModule: true)
+        let placement = try #require(menu.description.placements.first { $0.code == copy.code }), romName = try #require(placement.rom)
+        #expect(menu.objects[romName] == patched)
+        #expect(try Data(contentsOf: copyURL) == patched && Data(contentsOf: originalURL) == originalBytes)
+        #expect(copy.name.hasSuffix(" [Cheat Code]"))
+    }
     @Test(.enabled(if: ProcessInfo.processInfo.environment["SWIFTHAKCHI_TEST_3MB_ROM"] != nil,
                    "Requires an explicitly supplied private 3 MiB HiROM fixture"))
     func suppliedGameCreatesASeparateCheatCodeCopy() throws {

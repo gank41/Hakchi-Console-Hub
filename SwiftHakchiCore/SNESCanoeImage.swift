@@ -23,7 +23,7 @@ public enum SNESCanoeImage {
   public let sourcePrefixBytes:Int,isHiROM:Bool,sramBytes:Int,batteryBacked:Bool,saveCount:Int,presetID:UInt16
   public var requiresHardwareTrial:Bool {true}
  }
- public static func prepare(rom:Data)throws->Result {
+ public static func prepare(rom:Data,allowCompatibilityReview:Bool = false)throws->Result {
   guard (32768...4*1024*1024+512).contains(rom.count) else {throw PreparationError.unsupportedSize}
   let prefix=rom.count%32768==512 ? 512:0,length=rom.count-prefix
   guard length<=4*1024*1024,length%32768==0 else {throw PreparationError.unsupportedSize}
@@ -46,9 +46,14 @@ public enum SNESCanoeImage {
   let type=payload[h+0x16],ram=payload[h+0x18]
   guard let title=cartridgeTitle(payload,h) else {throw PreparationError.invalidHeader}
   if type==0xe3 && title=="Super GAMEBOY" {throw PreparationError.adapterSoftware}
-  guard (type==0 && ram==0) || ([1,2].contains(type) && (1...7).contains(ram)) else {throw PreparationError.unsupportedCartridge}
-  guard [0,1].contains(payload[h+0x19]) else {throw PreparationError.unsupportedRegion}
-  guard !problemTitles.contains(title) else {throw PreparationError.knownCompatibilityReview}
+  let ordinary=(type==0 && ram==0) || ([1,2].contains(type) && (1...7).contains(ram))
+  // For an explicit experimental try, preserve recognizable cartridge bytes
+  // even when the chip is not known to the built-in emulator. Limit the RAM
+  // header before calculating sizes; malformed ordinary headers still fail.
+  let experimentalChip=allowCompatibilityReview && type>=3 && ram<=7
+  guard ordinary || experimentalChip else {throw PreparationError.unsupportedCartridge}
+  guard allowCompatibilityReview || [0,1].contains(payload[h+0x19]) else {throw PreparationError.unsupportedRegion}
+  guard allowCompatibilityReview || !problemTitles.contains(title) else {throw PreparationError.knownCompatibilityReview}
   let preset=presets[title] ?? 0,footer=48+length,total=length+96
   var output=[UInt8](repeating:0,count:total)
   func set32(_ at:Int,_ value:Int){for i in 0..<4 {output[at+i]=UInt8((value>>(8*i))&255)}}

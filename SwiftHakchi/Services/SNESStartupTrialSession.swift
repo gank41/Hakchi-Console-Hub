@@ -11,7 +11,7 @@ enum SNESStartupTrialUSBPolicy {
         _=try nativeIdentity(d);return d
     }
     static func nativeIdentity(_ d:RecoveryProbeUSBDevice)throws->hakchi_usb_identity_t {
-        guard d.vendorID==0x1f3a,d.productID==0xefe8,[UInt16(0x6a04),UInt16(0x6a05),UInt16(0x6a06),UInt16(0x6a07),UInt16(0x6a08),UInt16(0x6a09),UInt16(0x6a0a),UInt16(0x6a0b)].contains(d.deviceVersion),d.deviceClass==0,d.product==product,
+        guard d.vendorID==0x1f3a,d.productID==0xefe8,[UInt16(0x6a04),UInt16(0x6a05),UInt16(0x6a06),UInt16(0x6a07),UInt16(0x6a08),UInt16(0x6a09),UInt16(0x6a0a),UInt16(0x6a0b),UInt16(0x6a0c),UInt16(0x6a0d),UInt16(0x6a0e),UInt16(0x6a0f)].contains(d.deviceVersion),d.deviceClass==0,d.product==product,
               d.locationID != 0,let entry=d.registryEntryID,entry>0 else {throw SNESRuntimeBinding.failure()}
         return hakchi_usb_identity_t(registry_entry_id:entry,location_id:d.locationID,vendor_id:d.vendorID,product_id:d.productID,device_version:d.deviceVersion,device_class:d.deviceClass,require_empty_product:false)
     }

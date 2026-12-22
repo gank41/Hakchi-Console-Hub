@@ -7,6 +7,51 @@ import SwiftHakchiCore
 // These fixtures use a real 60-second inventory freshness window. Running all
 // the publication fault cases at once can age an unrelated fixture past it.
 @Suite(.serialized) @MainActor struct SNESLibraryRestoreTests {
+    @Test func compatibilityGameAndItsSaveCanBeRecoveredFromVerifiedBackup() async throws {
+        let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
+        let (initial, originals) = try SNESLibraryMaterialTests().fixture(root, count: 1)
+        let source = initial.rows[0]
+        let special = SNESLibraryCompatibility.Row(game: source.game, source: source.source, prepared: nil,
+            issue: "Needs support", matches: [], evidence: .distinct, preparationError: .unsupportedCartridge)
+        let review = SNESLibraryCompatibility(rows: [special], stockCodes: initial.stockCodes)
+        let draft = try SNESLibraryReviewDraft(review: review, originals: originals,
+            cache: SNESLibraryObjectCache.prepare(review: review), selected: [source.game.code], structure: .init(), order: .title)
+        let art = SNESLibraryMenu.NavigationArtwork(more: oneGameSyntheticArt(), back: oneGameSyntheticArt(), custom: [:])
+        let menu = try draft.compatibilityMenuCandidate(sessions: [source.game.code: Data([7] + Array(repeating: 0, count: 15))],
+                                                        epoch: 4, artwork: art, useHakchiModule: true).withNativeArtwork()
+        let path = "clover/profiles/0/\(source.game.code)/cartridge.sram", save = Data([1, 2, 3])
+        let backup = try await backup(root, originals: originals, menu: menu, profileFiles: [path: save, path + ".hash": Data([4, 5])])
+        let target = try await self.backup(root, originals: originals, menu: menu)
+        let restored = try SNESLibraryRestore.prepareSameConsoleSavedData(backup: backup, originals: originals, destinationHWID: originals.hwid)
+        #expect(restored.menu?.description.version == 6)
+        #expect(restored.menu?.objects == menu.objects)
+        #expect(try restored.readSave(path: path) == save)
+        let comparison = try restored.compareSaves(to: target)
+        #expect(comparison.entries.contains { $0.path == path && $0.gameMatch == .matchingAddedGame })
+        let plan = try SNESReplacementSavePlan.prepare(replacement: restored, comparison: comparison, gameCodes: [source.game.code])
+        #expect(try plan.read(path: path) == save)
+        let nativeMenu = try SNESLibraryMaterialTests().menu(initial, originals)
+        let nativeTarget = try await self.backup(root, originals: originals, menu: nativeMenu)
+        let differentEmulator = try restored.compareSaves(to: nativeTarget)
+        #expect(differentEmulator.entries.contains { $0.path == path && $0.gameMatch == .addedGameDifferent })
+        #expect(throws: (any Error).self) {
+            try SNESReplacementSavePlan.prepare(replacement: restored, comparison: differentEmulator, gameCodes: [source.game.code])
+        }
+        let destinationID = String(repeating: "2", count: 32), binding = originalGamesBinding()
+        var targetFrame = originalGamesFrameFixture()
+        let identity = try #require(targetFrame.range(of: Data(("HWID " + binding.expectedHWID).utf8)))
+        targetFrame.replaceSubrange(identity, with: Data(("HWID " + destinationID).utf8))
+        let targetBinding = SNESRuntimeBinding(sourceSnapshot: binding.sourceSnapshot,
+            setupManifestSHA256: binding.setupManifestSHA256, expectedHWID: destinationID)
+        let targetOriginals = try SNESOriginalGamesFrame(targetFrame, binding: targetBinding, challenge: originalGamesChallenge)
+        let otherConsole = try await self.backup(root, originals: originals, menu: menu, hwid: destinationID)
+        let replacement = try SNESLibraryRestore.prepareReplacement(backup: backup, originals: targetOriginals, destinationHWID: destinationID)
+        let crossConsole = try replacement.compareSaves(to: otherConsole)
+        #expect(crossConsole.entries.contains { $0.path == path && $0.gameMatch == .matchingAddedGame })
+        #expect(try replacement.readSave(path: path) == save)
+        let crossPlan = try SNESReplacementSavePlan.prepare(replacement: replacement, comparison: crossConsole, gameCodes: [source.game.code])
+        #expect(try crossPlan.read(path: path) == save)
+    }
     @Test func sameConsoleSavedDataReviewProtectsExistingFilesAndReopens() async throws {
         let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
         let fixture = SNESLibraryMaterialTests(), (review, originals) = try fixture.fixture(root)
@@ -126,9 +171,10 @@ import SwiftHakchiCore
         } else {
             raw = Data(String(decoding: try fixture.frame(challenge: nonce, menu: menu), as: UTF8.self).replacingOccurrences(of: "CATALOG " + fixture.catalog, with: "CATALOG " + catalog).utf8)
             if let menu {
-                payloads["active-menu"] = Data("SWIFTHAKCHI_SNES_LIBRARY_SELECTOR_V1\nMENU\n\(menu.id.uuidString)\n\(BackupManifest.digest(try SNESLibraryStartupScripts.manifest(for: menu)))\n".utf8)
+                let wire = try menu.description.version == 6 ? SNESLibraryStartupScripts.compatibilityCandidateManifest(for: menu) : SNESLibraryStartupScripts.manifest(for: menu)
+                payloads["active-menu"] = Data("SWIFTHAKCHI_SNES_LIBRARY_SELECTOR_V1\nMENU\n\(menu.id.uuidString)\n\(BackupManifest.digest(wire))\n".utf8)
                 payloads["descriptions/\(menu.id.uuidString).json"] = menu.manifest
-                payloads["menus/\(menu.id.uuidString)/menu.manifest"] = try SNESLibraryStartupScripts.manifest(for: menu)
+                payloads["menus/\(menu.id.uuidString)/menu.manifest"] = wire
                 for (path, data) in menu.files { payloads["menus/\(menu.id.uuidString)/" + path] = data }
                 for (path, data) in menu.objects { payloads["objects/" + path] = data }
             }
@@ -195,6 +241,23 @@ import SwiftHakchiCore
         try old.validate(); try current.validate()
         try Data("changed".utf8).write(to: old.directory.appendingPathComponent("manifest.json"))
         #expect(throws: (any Error).self) { try SNESLibrarySaveComparison.compare(backup: old, observed: current.inventory) }
+    }
+    @Test(arguments: ["region", "cartridge"]) func compatibilityReviewGameSurvivesBackupAndRestore(_ kind: String) async throws {
+        let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = SNESLibraryMaterialTests(), (initial, originals) = try fixture.fixture(root, count: 1)
+        let game = initial.rows[0].game, path = URL(fileURLWithPath: game.romPath).appendingPathComponent(game.code + ".sfc")
+        var rom = try Data(contentsOf: path); let h = 0x7fc0
+        if kind == "region" { rom[h+0x19] = 2 }
+        else { rom[h+0x16] = 5; rom[h+0x18] = 3 }
+        rom[h+0x1c] = 255; rom[h+0x1d] = 255; rom[h+0x1e] = 0; rom[h+0x1f] = 0
+        let sum = rom.reduce(0) { $0 + Int($1) } & 0xffff
+        rom[h+0x1c] = UInt8((sum ^ 0xffff) & 255); rom[h+0x1d] = UInt8((sum ^ 0xffff) >> 8)
+        rom[h+0x1e] = UInt8(sum & 255); rom[h+0x1f] = UInt8(sum >> 8); try rom.write(to: path)
+        let review = try SNESLibraryCompatibility.review(games: [game], originals: originals, allowCompatibilityReview: true)
+        let menu = try fixture.menu(review, originals), saved = try await backup(root, originals: originals, menu: menu)
+        try FileManager.default.removeItem(at: URL(fileURLWithPath: game.romPath))
+        let restored = try SNESLibraryRestore.prepare(backup: saved, originals: originals, expectedHWID: SNESLibraryInventoryTests().hwid)
+        #expect(try #require(restored.menu).objects == menu.objects)
     }
     @Test func libraryRestoreRetainsLayoutObjectsAndSavesWithoutOriginalMacFiles() async throws {
         let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }

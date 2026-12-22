@@ -38,6 +38,8 @@ struct SNESBoundedWriteHelper:Sendable {
 
 struct SNESFirmwarePaths:Codable,Sendable {
     let candidate:String,preflight:String,started:String,played:String,original:String,reader:String,writer:String
+    var postTrialBackup: SNESDataSnapshotReceipt? = nil
+
     static func withHelpers(candidate:URL,preflight:URL,started:URL,played:URL,original:URL,
                             helpers:SNESPortableHelperPackage)throws->Self {
         try helpers.revalidate()
@@ -47,6 +49,12 @@ struct SNESFirmwarePaths:Codable,Sendable {
         try paths.validate();try helpers.revalidate();return paths
     }
     func validate()throws {
+        if let backup = postTrialBackup {
+            let url = backup.directory
+            guard url.isFileURL, (url.host ?? "").isEmpty, url.query == nil, url.fragment == nil,
+                  url.path.hasPrefix("/"), url.path.utf8.count <= 4096, url.path == url.standardizedFileURL.path,
+                  SNESDataSnapshotChunk.isDigest(backup.manifestSHA256) else { throw SNESRuntimeBinding.failure() }
+        }
         guard [candidate,preflight,started,played,original,reader,writer].allSatisfy({$0.hasPrefix("/") && !$0.contains("\0") && $0.utf8.count<=4096}) else {throw SNESRuntimeBinding.failure()}
     }
 }
@@ -174,8 +182,9 @@ struct SNESFirstInstallPlanBinding:Codable,Sendable,Equatable {
 }
 struct SNESFirmwareMaterial:Sendable {
     /// Experimental startup recipes may be booted temporarily, never written as firmware.
-    static func requireInstallableRecipe(_ version: Int) throws {
-        guard (1...10).contains(version) else { throw SNESRuntimeBinding.failure() }
+    static func requireInstallableRecipe(_ version: Int, parentRecipe: Int? = nil) throws {
+        guard (1...10).contains(version) || (version == 17 && parentRecipe == 10) ||
+              (version == 18 && (parentRecipe == 10 || parentRecipe == 17)) else { throw SNESRuntimeBinding.failure() }
     }
     enum Direction:String,Codable,Sendable {case install,restore}
     let id:UUID,direction:Direction,paths:SNESFirmwarePaths
@@ -314,8 +323,22 @@ struct SNESFirmwareMaterial:Sendable {
                    parentReviewSHA256:reviewSHA256,parentOperationID:parent.id,restorationParentDirectory:directory,restorationParentHistory:history)
         try m.validateCurrent();return m
     }
+    /// Keep the temporary test tied to its original backup. A later backup has
+    /// its own digest in the installation plan and is checked before applying it.
+    func checkedPostTrialBackup() throws -> (package: SNESDataSnapshotPackage, seal: SNESFirmwareSourceSeal)? {
+        guard direction == .install, let receipt = paths.postTrialBackup else { return nil }
+        guard trial.evidence.parent != nil else { throw SNESRuntimeBinding.failure() }
+        try paths.validate()
+        let seal = try SNESFirmwareSourceSeal.capture(directories: [receipt.directory], files: [])
+        let package = try SNESDataSnapshotPackage.load(receipt: receipt, source: source)
+        try seal.requireFileDigest(receipt.directory.appendingPathComponent("manifest.json"), sha256: receipt.manifestSHA256, maximum: 65536)
+        try seal.validate()
+        return (package, seal)
+    }
     func validateCurrent()throws {
-        try Self.requireInstallableRecipe(trial.candidate.libraryRecipeVersion)
+        if paths.postTrialBackup != nil, trial.evidence.parent == nil { throw SNESRuntimeBinding.failure() }
+        try Self.requireInstallableRecipe(trial.candidate.libraryRecipeVersion, parentRecipe: trial.evidence.parent?.installed.trial.candidate.libraryRecipeVersion)
+        if [17,18].contains(trial.candidate.libraryRecipeVersion) && !trial.evidence.backupMatches { throw RecoveryProbeError.refused("Make a fresh console backup before installing the compatibility player.") }
         try Task.checkCancellation();try restorationParentHistory?.validate();try paths.validate();try trial.validateCurrent();try proof.revalidate(trial:trial)
         if let firstInstall {try firstInstall.validate();guard direction == .install,parentOperationID==nil,firstInstall.startupPlanID != id else {throw SNESRuntimeBinding.failure()}}
         try original.revalidate(source:source);try reader.revalidate();try writer.revalidate()

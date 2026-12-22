@@ -220,6 +220,11 @@ actor SNESLibraryJournal {
         do { try checkOthers(storage, excluding: nil, hwid: hwid); return storage }
         catch { try? storage.closeLease(); throw error }
     }
+    static func recheckFirmwareLease(_ lease: RestoreJournalStorage, hwid: String) throws {
+        try lease.checkLock()
+        try checkOthers(lease, excluding: nil, hwid: hwid)
+        try lease.checkLock()
+    }
     /// Keep referenced Mac snapshots available while a console change is unfinished. Caller retains this lease through removal.
     static func backupDeletionLease(directory: URL, root: URL) throws -> RestoreJournalStorage {
         let storage = try RestoreJournalStorage(root: root)
@@ -372,7 +377,7 @@ actor SNESLibraryJournal {
     }
     func beginShow(attachment: RecoveryProbeUSBDevice) throws -> SNESLibrarySelectionPermit {
         let previous = try state()
-        guard [UInt16(0x6a07),UInt16(0x6a0b)].contains(plan.requiredUSBVersion), previous.phase == .copied, attachment.deviceVersion == plan.requiredUSBVersion else { throw Self.failure() }
+        guard [UInt16(0x6a07),UInt16(0x6a0b),UInt16(0x6a0c),UInt16(0x6a0d),UInt16(0x6a0e),UInt16(0x6a0f)].contains(plan.requiredUSBVersion), previous.phase == .copied, attachment.deviceVersion == plan.requiredUSBVersion else { throw Self.failure() }
         _ = try SNESStartupTrialUSBPolicy.nativeIdentity(attachment)
         try plan.requireSources()
         let challenge = UUID(), hash = try append(.selectionIntent, challenge: challenge, attachment: attachment)
@@ -679,7 +684,7 @@ actor SNESLibraryJournal {
             guard raw == (try encode(value)), value.planSHA256 == review, value.previousSHA256 == last,
                   ([.copied, .awaitingRestart, .awaitingTest, .accepted, .finished, .finishedKeepingPrevious, .rollbackIntent, .rollbackAwaitingRestart, .rolledBack].contains(value.phase) || (value.phase == .discarded && value.cleanup?.kind == "discard")) ? value.evidenceSHA256.map(SNESDataSnapshotChunk.isDigest) == true : value.evidenceSHA256 == nil else { throw failure() }
             if [.selectionIntent, .selectionUncertain, .awaitingRestart, .awaitingTest, .accepted, .cleanupIntent, .cleanupUncertain, .discardIntent, .discardUncertain, .finished, .finishedKeepingPrevious, .rollbackIntent, .rollbackUncertain, .rollbackAwaitingRestart, .rolledBack].contains(value.phase) || (value.phase == .discarded && value.cleanup?.kind == "discard") {
-                guard let attachment = value.attachment, [UInt16(0x6a06), UInt16(0x6a07), UInt16(0x6a0b)].contains(attachment.deviceVersion) else { throw failure() }
+                guard let attachment = value.attachment, [UInt16(0x6a06), UInt16(0x6a07), UInt16(0x6a0b), UInt16(0x6a0c), UInt16(0x6a0d),UInt16(0x6a0e),UInt16(0x6a0f)].contains(attachment.deviceVersion) else { throw failure() }
                 _ = try SNESStartupTrialUSBPolicy.nativeIdentity(attachment)
             } else { guard value.attachment == nil else { throw failure() } }
             if [.accepted, .cleanupIntent, .cleanupUncertain, .finished].contains(value.phase) {

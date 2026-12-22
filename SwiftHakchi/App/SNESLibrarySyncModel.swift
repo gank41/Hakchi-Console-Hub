@@ -8,6 +8,8 @@ import SwiftHakchiCore
     @Published private(set) var draft: SNESLibraryReviewDraft?
     @Published private(set) var graph: ConsoleMenuGraph?
     @Published private(set) var compatibilityLayoutOnly = false
+    var useHakchiPlayer: Bool { draft?.usesHakchiPlayer == true }
+    var syncedWithDirectPlayer: Bool { plan?.material.menu.usesDirectModulePlayer == true }
     @Published private(set) var projection: SNESLibraryCapacity?
     @Published private(set) var freeBytes: Int64?
     @Published private(set) var message = ""
@@ -27,6 +29,13 @@ import SwiftHakchiCore
     private var restoredMenu: SNESLibraryMenu?, restoreSource: SNESLibraryBackup?
     var isRestoringReplacement: Bool { replacementSnapshot != nil }
     var isRestoringSavedGames: Bool { restoreSnapshot != nil || replacementSnapshot != nil }
+    var canUpdateBatterySavePlayer: Bool {
+        (context ?? pendingReviewContext)?.attachment.deviceVersion == 0x6a0e
+    }
+    var usesBatterySavePlayer: Bool {
+        (context ?? pendingReviewContext).map { SNESHakchiModuleRuntime.directDevices.contains($0.attachment.deviceVersion) } ?? false
+    }
+    var hakchiPlayerReady: Bool { (context ?? pendingReviewContext).map { [15,16,17,18].contains($0.installation.accepted.material.trial.candidate.libraryRecipeVersion) } ?? false }
     var originalGameCount: Int { records?.installation.originals.frame.entries.count ?? 0 }
     private weak var app: AppState?
     private let workspace: WorkspacePaths
@@ -48,11 +57,76 @@ import SwiftHakchiCore
         self.app = app; self.originalsOnly = originalsOnly; self.restoreSnapshot = restoreSnapshot
         self.replacementSnapshot = replacementSnapshot; workspace = AppConfig.shared.workspace
     }
+    // Resume just the previous-copy step, without preparing or sending another menu.
+    private init(cleanupWorkspace: WorkspacePaths) {
+        workspace = cleanupWorkspace
+        originalsOnly = false
+        restoreSnapshot = nil
+        replacementSnapshot = nil
+    }
+
+    static func finishKeptMenuIfRequested(_ args: [String],
+        checkHost: @MainActor () throws -> Void = { try RecoveryProbeUSBRegistry.requireOrdinaryAppClosed() }) async throws -> String? {
+        guard args.first == "--finish-snes-kept-menu" else { return nil }
+        guard args.count == 5, args[4] == "--confirm-previous-copy-only",
+              args[1].hasPrefix("/"), !args[1].contains("\0"), args[1].utf8.count <= 4096,
+              let id = UUID(uuidString: args[2]), id.uuidString == args[2], SNESDataSnapshotChunk.isDigest(args[3])
+        else { throw SNESLibraryInventory.failure() }
+        let folder = URL(fileURLWithPath: args[1])
+        guard folder.standardizedFileURL.path == args[1] else { throw SNESLibraryInventory.failure() }
+        let root = try RestoreDirectory(folder)
+        let workspace = WorkspacePaths(root: root.url)
+        let backups = try RestoreDirectory(workspace.backups)
+        try Task.checkCancellation()
+        try checkHost()
+        let devices = try RecoveryProbeUSBRegistry.inventory()
+        guard devices.count == 1, let device = devices.first, ConsoleAttachmentPolicy.kind(of: device) == .nativeSNES else {
+            throw SNESLibraryInstallation.failure()
+        }
+        let connection = try await NativeSNESLibraryIO.connect(attachment: device, sessionID: UUID(), workspace: workspace)
+        let model = SNESLibrarySyncModel(cleanupWorkspace: workspace)
+        model.session = connection.session
+        model.context = connection.context
+        do {
+            let current = connection.context
+            let records = try current.ownerRecords()
+            let journalRoot = try SNESLibraryJournalPolicy.ensureRoot()
+            guard current.supportsLibraryRecovery,
+                  let pending = try SNESLibraryJournal.pending(root: journalRoot, hwid: current.installation.expected.hwid),
+                  pending.phase == .finishedKeepingPrevious, pending.menuID == id, pending.reviewSHA256 == args[3] else {
+                throw SNESLibraryJournal.failure()
+            }
+            let raw = try RestoreDirectory(pending.operation).read("plan.json", maximum: 24 * 1024 * 1024)
+            let plan = try SNESLibrarySyncPlan.load(data: raw, expectedReviewSHA256: pending.reviewSHA256,
+                originals: current.installation.originals.frame, purpose: .recovery)
+            guard plan.installation == current.installation.reference, plan.requiredUSBVersion == device.deviceVersion,
+                  plan.material.menu.id == id else { throw SNESLibraryInstallation.failure() }
+            try root.check()
+            try backups.check()
+            model.records = records
+            model.plan = plan
+            model.operation = pending.operation
+            model.journal = try SNESLibraryJournal(operation: pending.operation, reviewSHA256: plan.reviewSHA256, plan: plan)
+            model.backupCreationApproved = true
+            try await model.clearPreviousCopyForNextSync()
+            guard let saved = model.deferredBackupForReuse, model.journal == nil, model.session == nil else {
+                throw SNESLibraryInventory.failure()
+            }
+            await model.close()
+            let result: [String: Any] = ["finished": true, "menuID": id.uuidString, "reviewSHA256": plan.reviewSHA256,
+                "backup": saved.directory.path, "backupSHA256": saved.manifestSHA256, "freeBytes": model.freeBytes ?? 0,
+                "firmwareWritten": false, "menuSelectionChanged": false, "detail": model.detail ?? ""]
+            return String(decoding: try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted,.sortedKeys]), as: UTF8.self)
+        } catch {
+            await model.close()
+            throw error
+        }
+    }
     var canRetryOpening: Bool { phase == .interrupted && journal == nil }
     var canInspectInterruptedSync: Bool { phase == .interrupted && journal != nil && plan != nil }
     var canReviewDiscard: Bool { [.interrupted, .copied].contains(phase) && journal != nil && plan != nil && !canReviewPreviousGames }
     var canReviewPreviousGames:Bool {canReturnToPrevious && [.testing,.restart,.interrupted].contains(phase) && journal != nil && plan != nil}
-    var selectedGameCount: Int { restoredMenu?.description.placements.filter { $0.kind == "import" }.count ?? plan?.material.menu.description.placements.filter { $0.kind == "import" }.count ?? draft?.effectiveImportCount ?? 0 }
+    var selectedGameCount: Int { restoredMenu?.description.placements.filter { ["import", "compat"].contains($0.kind) }.count ?? plan?.material.menu.description.placements.filter { ["import", "compat"].contains($0.kind) }.count ?? draft?.effectiveImportCount ?? 0 }
     private func fail(_ text: String) -> SyncPlanError { .invalidInput(text) }
     private func binding() async throws -> (SNESLibraryConnectionSession, SNESLibraryContext) {
         guard !closed else { throw CancellationError() }
@@ -352,6 +426,19 @@ import SwiftHakchiCore
         do { try await clearPrepared(); value.setAllowSkippingUnavailable(skip); draft = value; phase = .review; rebuildPreview() }
         catch { detail = error.localizedDescription }
     }
+    func tryCompatibilityReviewGames(_ enabled: Bool) async {
+        guard phase.canEdit, var value = draft else { return }
+        do { try await clearPrepared(); phase = .review; try value.setTryCompatibilityReviewGames(enabled); draft = value; rebuildPreview() }
+        catch { detail = error.localizedDescription }
+    }
+    func setHakchiPlayer(_ enabled: Bool) async {
+        guard phase.canEdit, var value = draft else { return }
+        do {
+            try await clearPrepared()
+            try value.setHakchiPlayer(enabled)
+            draft = value; phase = .review; rebuildPreview()
+        } catch { detail = error.localizedDescription }
+    }
     func setMode(_ mode: ConsoleStructure.Mode) async {
         guard phase.canEdit, var value = draft else { return }
         do {
@@ -394,13 +481,20 @@ import SwiftHakchiCore
             return try SNESLibraryMenu.originalGames(originals: records.installation.originals.frame).withNativeArtwork()
         }
         guard let draft else { throw fail("Refresh the selected games before reviewing this sync.") }
+        if useHakchiPlayer {
+            guard hakchiPlayerReady else {
+                throw fail("Open Set Up SNES and choose Optional compatibility player after game-folder setup. Then return here to sync.")
+            }
+            let art = try navigation ?? SNESLibraryNavigationArtwork.standard()
+            return try draft.hakchiModuleMenu(artwork: art, direct: usesBatterySavePlayer)
+        }
         return try draft.menu(artwork: navigation).withNativeArtwork()
     }
     private func rebuildPreview() {
         guard let draft else { return }
         do {
             let menu = try reviewedMenu(); graph = menu.graph; compatibilityLayoutOnly = false
-            if let observation { projection = try SNESLibraryCapacity.project(menu: menu, inventory: observation.capacity, expectedContext: observation.context.sha256) }
+            if let observation { projection = try SNESLibraryCapacity.projectReviewed(menu: menu, inventory: observation.capacity, expectedContext: observation.context.sha256, deviceVersion: observation.context.attachment.deviceVersion) }
             else { projection = nil }
             detail = nil
         } catch {
@@ -410,6 +504,34 @@ import SwiftHakchiCore
             } else { graph = nil; compatibilityLayoutOnly = false }
         }
     }
+    func checkInterruptedSave(for code: String) async {
+        guard !closed, phase == .review, let row = draft?.review.rows.first(where: { $0.game.code == code }),
+              row.readiness == .appSupportNeeded, let rom = row.source else { return }
+        phase = .checkingGameSave
+        detail = nil
+        do {
+            // The request identifies the game and ROM. The reader takes the historical
+            // session identifier from the console record itself.
+            let game = row.game
+            let request = try await Task.detached {
+                let challenge = withUnsafeBytes(of: UUID().uuid) { Data($0) }
+                return try SNESCompatibilityLaunchRequest.prepare(game: game, source: rom, session: challenge, epoch: 1)
+            }.value
+            let (reader, current) = try await binding()
+            let report = try await reader.directSaveReport(for: game.name, request: request)
+            try await reader.requireCurrent(current)
+            guard !closed else { return }
+            detail = report
+        } catch {
+            await session?.disconnect()
+            session = nil
+            context = nil
+            guard !closed else { return }
+            detail = "Couldn’t finish checking \(row.game.name). Leave the SNES at its game menu and try again. " + error.localizedDescription
+        }
+        phase = .review
+    }
+
     func refreshSpace() async {
         guard phase.canEdit else { return }
         do {
@@ -473,6 +595,9 @@ import SwiftHakchiCore
         let menu = try reviewedMenu(), root = try SNESLibraryJournalPolicy.ensureRoot(), materials = root.appendingPathComponent("Prepared", isDirectory: true)
         try FileManager.default.createDirectory(at: materials, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let (source, value) = try await binding(); guard value.supportsLibrarySync && value.supportsNativeArtwork else { throw fail("Update the SNES setup before copying games.") }
+        if menu.description.version == 6 {
+            guard [15,16,17,18].contains(value.installation.accepted.material.trial.candidate.libraryRecipeVersion) else { throw fail("The alternative SNES player still needs its console setup.") }
+        }
         try workspace.requireActiveBackupsAvailable()
         try FileManager.default.createDirectory(at: workspace.backups, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let before = try await source.observe(value), roots = workspace.knownBackupRoots
@@ -483,10 +608,11 @@ import SwiftHakchiCore
         approvedRecoveryBackupForReview = false; deferredBackupForReuse = nil
         let fresh = try await source.observe(value)
         // Don't create a full temporary ROM package for a failed read or an unanswered backup decision.
-        let material = try SNESLibraryMaterial.freeze(menu: menu, in: materials)
+        let material = try menu.description.version == 6 ? SNESLibraryMaterial.freezeModule(menu: menu, in: materials) : SNESLibraryMaterial.freeze(menu: menu, in: materials)
         unownedMaterial = material
-        let plan = try SNESLibrarySyncPlan.prepare(material: material, backup: backup, before: fresh.inventory, capacity: fresh.capacity,
-            installation: records.installation.reference, originals: records.installation.originals.frame)
+        let plan = try menu.description.version == 6
+            ? SNESLibrarySyncPlan.prepareModule(material: material, backup: backup, before: fresh.inventory, capacity: fresh.capacity, installation: records.installation.reference, originals: records.installation.originals.frame, requiredUSBVersion: value.attachment.deviceVersion)
+            : SNESLibrarySyncPlan.prepare(material: material, backup: backup, before: fresh.inventory, capacity: fresh.capacity, installation: records.installation.reference, originals: records.installation.originals.frame, requiredUSBVersion: [UInt16(0x6a0c), UInt16(0x6a0d), UInt16(0x6a0e),UInt16(0x6a0f)].contains(value.attachment.deviceVersion) ? value.attachment.deviceVersion : nil)
         guard plan.projection.canFit else { throw fail("Uncheck some games to make room for this copy, then review again.") }
         let prepared = try SNESLibraryJournal.prepare(plan: plan, root: root)
         journal = try .init(operation: prepared.operation, reviewSHA256: prepared.reviewSHA256, plan: plan)
@@ -494,7 +620,7 @@ import SwiftHakchiCore
             let name = URL(fileURLWithPath: file.path).lastPathComponent
             guard name.hasPrefix("CLV-U-"), name.hasSuffix(".desktop") else { return nil }; return String(name.dropLast(8))
         })
-        let newCodes = Set(menu.description.placements.filter { $0.kind == "import" }.map(\.code))
+        let newCodes = Set(menu.description.placements.filter { ["import", "compat"].contains($0.kind) }.map(\.code))
         addedGames = newCodes.subtracting(oldCodes).count; removedGames = oldCodes.subtracting(newCodes).count
         totalGames = menu.description.stock.count + newCodes.count
         self.plan = plan; operation = prepared.operation; reviewedFingerprint = draft.fingerprint; unownedMaterial = nil

@@ -133,6 +133,9 @@ private struct SNESLibrarySyncBody: View {
                     Label("Copy cancelled", systemImage: "stop.circle").font(.title).foregroundStyle(.secondary)
                 } else {
                     Label("Sync complete", systemImage: "checkmark.circle.fill").font(.title).foregroundStyle(.green)
+                    if model.phase == .complete && model.syncedWithDirectPlayer {
+                        gameSaveReminder
+                    }
                 }
                 backupLink
                 Spacer()
@@ -194,6 +197,17 @@ private struct SNESLibrarySyncBody: View {
             ConsoleStructureView(console: .snesUsa, games: model.previewGames, stockCodes: model.stockCodes, allowsSyncShortcut: false)
         }
     }
+    private var gameSaveReminder: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Saving with the alternative player", systemImage: "gamecontroller").font(.headline)
+            Text("Use Save inside the game or wait for the game to save automatically. Some games only save after you finish a match or level.")
+            Text("RESET returns to the game menu without showing a save slot. Wait for the menu before turning the SNES off.")
+        }
+        .font(.callout)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(12)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
     private var primaryDisabled: Bool {
         if model.phase.isBusy { return true }
         if model.phase == .deferredReady || model.phase == .readyToFinish || model.phase == .readyToDiscard || model.phase == .readyToRollback { return !atMenu }
@@ -248,9 +262,11 @@ private struct SNESLibrarySyncBody: View {
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Text("The app checks for a recovery backup before making changes and may create one if needed. A second backup after syncing is optional.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("Many US SNES games work with the console’s built-in player, but some have problems. Games from other regions are experimental and may not start, play correctly or save progress. Support for more games is still being developed.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if model.compatibilityLayoutOnly {
-                Text("Folder preview only. Additional emulator support is still being developed, so these games cannot be synced yet. You can keep them on your Mac and sync the other selected games.")
+                Text("Folder preview only. Some games cannot be synced with the current choices. You can try eligible games using the option below, if offered, or keep them on your Mac and sync the others. Additional emulator support is still being developed.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if showAdvancedFeatures {
@@ -272,6 +288,28 @@ private struct SNESLibrarySyncBody: View {
                     Button("Keep All Built-in Versions") { Task { await model.keepBuiltIns() } }.disabled(!model.phase.canEdit)
                 }
             }
+            if draft.tryCompatibilityReviewGames || draft.review.rows.contains(where: { draft.selected.contains($0.game.code) && ($0.preparationError == .unsupportedRegion || $0.preparationError == .knownCompatibilityReview || $0.preparationError == .unsupportedCartridge) }) {
+                Toggle("Try games that need compatibility review", isOn: Binding(
+                    get: { draft.tryCompatibilityReviewGames }, set: { enabled in Task { await model.tryCompatibilityReviewGames(enabled) } }))
+                    .disabled(!model.phase.canEdit || model.useHakchiPlayer)
+                Text("Uses the console’s built-in player. Some games may not start, play correctly or save progress. Some files still need additional support. This does not use the experimental emulator.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Toggle("Use the alternative SNES player for these games", isOn: Binding(
+                    get: { model.useHakchiPlayer }, set: { enabled in Task { await model.setHakchiPlayer(enabled) } }))
+                    .disabled(!model.phase.canEdit)
+                if model.canUpdateBatterySavePlayer {
+                    Label("This player can show C7 when you press RESET. If you used the setup guide, open Set Up SNES and resume the saved player update. Earlier setups may need a separate update.", systemImage: "exclamationmark.triangle")
+                        .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
+                if model.useHakchiPlayer && model.usesBatterySavePlayer {
+                    gameSaveReminder
+                }
+                Text(model.usesBatterySavePlayer
+                    ? "This player keeps saves separate. The console’s suspend points and decorative frames are unavailable for these games."
+                    : model.hakchiPlayerReady ? "Experimental: some games may not play or save correctly. Other games keep using the console’s built-in player."
+                    : "To use this player, open Set Up SNES, resume your game-folder setup, and choose Optional compatibility player. You can also sync now with the built-in player.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if !draft.excludedCodes.isEmpty {
                 Toggle("Keep unsupported games on this Mac (\(draft.excludedCodes.count))", isOn: Binding(
                     get: { draft.allowSkippingUnavailable }, set: { skip in Task { await model.skipUnavailable(skip) } }))
@@ -280,7 +318,7 @@ private struct SNESLibrarySyncBody: View {
             if !draft.excludedCodes.isEmpty {
                 DisclosureGroup("Games kept on this Mac") {
                     ForEach(draft.review.rows.filter { draft.excludedCodes.contains($0.game.code) }, id: \.game.code) { row in
-                        Text(row.game.name + ": " + (row.guidance ?? draft.unavailableReason(row.game.code) ?? "Add artwork and refresh the review."))
+                        Text(row.game.name + ": " + draft.unavailableReason(for: row))
                             .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -354,6 +392,11 @@ private struct SNESLibrarySyncBody: View {
                 set: { selected in Task { await model.select(row.game.code, selected: selected) } }))
                 .disabled(!model.phase.canEdit)
             Spacer()
+            if row.readiness == .appSupportNeeded, row.source != nil, model.phase == .review {
+                Button("Check Interrupted Save") { Task { await model.checkInterruptedSave(for: row.game.code) } }
+                    .accessibilityLabel("Check interrupted save for " + row.game.name)
+                    .help("Checks the experimental direct player’s save folder on your SNES. You can run this check without changing your progress.")
+            }
             if !row.matches.isEmpty {
                 Picker("Version", selection: Binding(get: { versionKey(row, draft: draft) }, set: { key in
                     let choice: SNESLibraryCompatibility.Resolution?

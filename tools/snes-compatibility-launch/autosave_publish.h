@@ -10,4 +10,8 @@
  * link was created and needs inspection/cleanup. Existing state is linked as 'previous' in
  * workspace and must remain available until recovery/cleanup is authorized. */
 int hc_autosave_publish(int parent,const char *destination,int workspace,const char *temporary,int source,uid_t owner,const void *expected,size_t length);
+/* As above, but retains any acquired old-save descriptor in *oldfd until it
+ * closes. Caller initializes it to -1, excludes concurrent descriptor reuse,
+ * and retries cleanup of any retained descriptor. */
+int hc_autosave_publish_owned(int parent,const char *destination,int workspace,const char *temporary,int source,uid_t owner,const void *expected,size_t length,int *oldfd);
 #endif

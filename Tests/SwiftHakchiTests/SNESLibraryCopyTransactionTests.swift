@@ -4,6 +4,34 @@ import SwiftHakchiCore
 @testable import SwiftHakchi
 
 @MainActor struct SNESLibraryCopyTransactionTests {
+    @Test func moduleMenuCopyKeepsSavesAndReopensItsJournal() async throws {
+        let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
+        let (initial, originals) = try SNESLibraryMaterialTests().fixture(root, count: 1), row = initial.rows[0]
+        let special = SNESLibraryCompatibility.Row(game: row.game, source: row.source, prepared: nil,
+            issue: "Needs support", matches: [], evidence: .distinct, preparationError: .unsupportedCartridge)
+        let review = SNESLibraryCompatibility(rows: [special], stockCodes: initial.stockCodes)
+        let draft = try SNESLibraryReviewDraft(review: review, originals: originals,
+            cache: SNESLibraryObjectCache.prepare(review: review), selected: [row.game.code], structure: .init(), order: .title)
+        let art = SNESLibraryMenu.NavigationArtwork(more: oneGameSyntheticArt(), back: oneGameSyntheticArt(), custom: [:])
+        let menu = try draft.hakchiModuleMenu(artwork: art), material = try SNESLibraryMaterial.freezeModule(menu: menu, in: root)
+        let backup = try await SNESLibraryRestoreTests().backup(root, originals: originals)
+        let reference = SNESLibraryInstallationReference(hwid: backup.inventory.hwid, operationID: UUID(), reviewSHA256: String(repeating: "c", count: 64),
+            catalog: root.appendingPathComponent("SNES-Original-Games-" + UUID().uuidString), catalogSHA256: String(repeating: "d", count: 64))
+        let plan = try SNESLibrarySyncPlan.prepareModule(material: material, backup: backup, before: backup.inventory,
+            capacity: backup.inventory.capacity, installation: reference, originals: originals)
+        let transactions = root.appendingPathComponent("transactions")
+        try FileManager.default.createDirectory(at: transactions, withIntermediateDirectories: false)
+        let prepared = try SNESLibraryJournal.prepare(plan: plan, root: transactions)
+        let journal = try SNESLibraryJournal(operation: prepared.operation, reviewSHA256: prepared.reviewSHA256, plan: plan)
+        let device = SyntheticSNESCopyDevice(plan: plan, after: try after(plan), fault: "success")
+        let result = try await SNESLibraryCopyTransaction.run(plan: plan, journal: journal, device: device)
+        #expect(result.after.snapshotSHA256 == backup.inventory.snapshotSHA256)
+        #expect(try await journal.phase() == .copied)
+        try await journal.close()
+        let reopened = try SNESLibraryJournal(operation: prepared.operation, reviewSHA256: prepared.reviewSHA256, plan: plan)
+        #expect(try await reopened.phase() == .copied)
+        try await reopened.close()
+    }
     func after(_ plan: SNESLibrarySyncPlan, fault: String = "") throws -> SNESLibraryInventory {
         let before = plan.before, menu = plan.material.menu, wire = try SNESLibraryStartupScripts.manifest(for: menu)
         var rows = String(decoding: before.rawFrame, as: UTF8.self).components(separatedBy: "\n").filter { !$0.isEmpty && $0 != "END" }
@@ -82,6 +110,10 @@ actor SyntheticSNESCopyDevice: SNESLibraryCopyDevice {
         copies += 1; try permit.require(plan)
         let record = try String(contentsOf: permit.operation.appendingPathComponent("0001.json"), encoding: .utf8)
         #expect(record.contains("copyIntent"))
+        // The real device re-reads available space just before dispatch.
+        let before = try plan.before.newTestObservation()
+        let request = try SNESLibraryCopyCommands.prepareReviewed(menu: plan.material.menu, before: before,
+            runtimeSHA256: String(repeating: "b", count: 64), challenge: permit.challenge)
         if fault == "pause" {
             entered = true; waiters.forEach { $0.resume() }; waiters.removeAll()
             await withCheckedContinuation { gate = $0 }
@@ -90,8 +122,6 @@ actor SyntheticSNESCopyDevice: SNESLibraryCopyDevice {
             try Data("changed".utf8).write(to: URL(fileURLWithPath: source.directory).appendingPathComponent(source.name))
         }
         if fault == "lost-response" { throw LegacyInspectionError.timeout }
-        let request = try SNESLibraryCopyCommands.prepare(menu: plan.material.menu, before: plan.before,
-            runtimeSHA256: String(repeating: "b", count: 64), challenge: permit.challenge)
         var raw = Data((request.receiptPrefix + "FREE_BYTES=200000000\nEND\n").utf8)
         if fault == "bad-receipt" { raw.append(10) }
         return try SNESLibraryCopyResult(plan: plan, permit: permit, request: request, raw: raw, after: after)

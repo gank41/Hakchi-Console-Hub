@@ -7,7 +7,7 @@ enum ConsoleAttachmentPolicy {
         guard (device.registryEntryID ?? 0) > 0, device.locationID > 0 else { return .unsupported }
         if device.isFEL, device.deviceClass == 0 {
             if device.deviceVersion == 0x02b3, device.product.isEmpty { return .recovery }
-            if [UInt16(0x6a04), UInt16(0x6a05), UInt16(0x6a06),UInt16(0x6a07),UInt16(0x6a08),UInt16(0x6a09),UInt16(0x6a0a),UInt16(0x6a0b)].contains(device.deviceVersion),
+            if [UInt16(0x6a04), UInt16(0x6a05), UInt16(0x6a06),UInt16(0x6a07),UInt16(0x6a08),UInt16(0x6a09),UInt16(0x6a0a),UInt16(0x6a0b),UInt16(0x6a0c),UInt16(0x6a0d),UInt16(0x6a0e),UInt16(0x6a0f)].contains(device.deviceVersion),
                device.product == SNESStartupTrialUSBPolicy.product { return .nativeSNES }
             if device.deviceVersion == 0x0233,
                device.product.range(of: #"^CLV-[A-Z0-9-]{1,40}$"#, options: .regularExpression) != nil { return .legacy }

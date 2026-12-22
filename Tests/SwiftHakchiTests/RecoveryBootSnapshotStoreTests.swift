@@ -10,6 +10,39 @@ private func capturedReport() throws -> RecoveryRAMProbeReport {
           bootSnapshot:try RecoveryBootSnapshot(active:.image(snapshotFixture()),backup:.unavailable))
 }
 struct RecoveryBootSnapshotStoreTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["HC_RECOVERY_READ_PROBE"] != nil))
+    func selectedSavedRecoveryRecordCanBeReadWithoutChanges() throws {
+        let path = try #require(ProcessInfo.processInfo.environment["HC_RECOVERY_READ_PROBE"])
+        let url = URL(fileURLWithPath: path)
+        let data = try RecoveryMaterialReader.readFile(at: url, maximumBytes: 16 * 1024 * 1024)
+        #expect(!data.isEmpty)
+        let directory = try RestoreDirectory(url.deletingLastPathComponent())
+        for _ in 0..<100 { #expect(try directory.read(url.lastPathComponent) == data) }
+    }
+    @Test func invalidRecoveryInputIdentifiesTheFileWithoutExposingItsFolder() throws {
+        let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
+        let input = root.appendingPathComponent("empty-recovery-input.bin")
+        try Data().write(to: input)
+        do {
+            _ = try RecoveryMaterialReader.readFile(at: input, maximumBytes: 1024)
+            Issue.record("An empty recovery input was accepted")
+        } catch {
+            #expect(error.localizedDescription.contains("empty-recovery-input.bin"))
+            #expect(!error.localizedDescription.contains(root.path))
+        }
+    }
+    @Test func invalidSavedRecordIdentifiesItsRecordWithoutExposingItsParent() throws {
+        let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
+        let input = root.appendingPathComponent("manifest.json")
+        try Data().write(to: input)
+        do {
+            _ = try RestoreDirectory(root).read("manifest.json")
+            Issue.record("An empty saved record was accepted")
+        } catch {
+            #expect(error.localizedDescription.contains(root.lastPathComponent + "/manifest.json"))
+            #expect(!error.localizedDescription.contains(root.deletingLastPathComponent().path))
+        }
+    }
     @Test func exportPreservesPrivateBytesAndWritesVerifiedManifestLast() async throws {
         let root = try testDirectory(); defer { try? FileManager.default.removeItem(at:root) }
         let store = try RecoveryBootSnapshotStore(root:root), report = try capturedReport()

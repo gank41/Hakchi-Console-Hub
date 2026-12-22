@@ -66,4 +66,31 @@ struct SNESCanoeImageTests {
    #expect(throws:SNESCanoeImage.PreparationError.self){try SNESCanoeImage.prepare(rom:Data(invalid))}
   }
  }
+ @Test func experimentalNativePreparationRequiresExplicitChoice() throws {
+  var pal = Self.rom(); pal[0x7fd9] = 2; Self.checksum(&pal,headers:[0x7fc0])
+  let known = Self.rom(title:"HOME ALONE")
+  for source in [pal, known] {
+   #expect(throws: SNESCanoeImage.PreparationError.self) { try SNESCanoeImage.prepare(rom:source) }
+   let result = try SNESCanoeImage.prepare(rom:source, allowCompatibilityReview:true)
+   #expect(result.data[48..<48+source.count] == source)
+   #expect(result.requiresHardwareTrial)
+  }
+ }
+ @Test func experimentalNativePreparationStillRejectsInvalidImages() {
+  var malformed = Self.rom(); malformed[0x7fd8] = 3; Self.checksum(&malformed,headers:[0x7fc0])
+  var excessiveRAM = Self.rom(type: 5, ram: 8)
+  Self.checksum(&excessiveRAM,headers:[0x7fc0])
+  let adapter = Self.rom(type: 0xe3, title: "Super GAMEBOY")
+  var corrupted = Self.rom(); corrupted[10] ^= 1
+  for source in [malformed, excessiveRAM, adapter, corrupted, Data()] {
+   #expect(throws: SNESCanoeImage.PreparationError.self) { try SNESCanoeImage.prepare(rom:source, allowCompatibilityReview:true) }
+  }
+ }
+ @Test func experimentalNativePreparationCanTryAdditionalCartridgeTypes() throws {
+  let source = Self.rom(type: 5, ram: 3)
+  #expect(throws: SNESCanoeImage.PreparationError.self) { try SNESCanoeImage.prepare(rom:source) }
+  let result = try SNESCanoeImage.prepare(rom:source, allowCompatibilityReview:true)
+  #expect(result.data[48..<48+source.count] == source)
+  #expect(result.sramBytes == 8192 && result.saveCount == 3)
+ }
 }

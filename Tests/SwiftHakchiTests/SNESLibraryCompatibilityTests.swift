@@ -70,6 +70,19 @@ import SwiftHakchiCore
         let absent = try SNESLibraryCompatibility.review(games: [game], originals: originals())
         #expect(absent.rows.first?.evidence == .distinct) // No payload claim from container hash.
     }
+    @Test func experimentalRegionReviewStillDetectsExactBuiltInDuplicate() throws {
+        let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
+        var rom = oneGameSyntheticROM(); let h = 0x7fc0
+        rom[h+0x19] = 2; rom[h+0x1c] = 255; rom[h+0x1d] = 255; rom[h+0x1e] = 0; rom[h+0x1f] = 0
+        let sum = rom.reduce(0) { $0 + Int($1) } & 0xffff
+        rom[h+0x1c] = UInt8((sum ^ 0xffff) & 255); rom[h+0x1d] = UInt8((sum ^ 0xffff) >> 8)
+        rom[h+0x1e] = UInt8(sum & 255); rom[h+0x1f] = UInt8(sum >> 8)
+        let game = try fixture(root, rom: rom)
+        let review = try SNESLibraryCompatibility.review(games: [game], originals: originals(),
+            stockPayloadSHA256: ["CLV-P-AAAAA": BackupManifest.digest(rom)], allowCompatibilityReview: true)
+        #expect(review.rows[0].evidence == .exact)
+        #expect(try review.resolvedCodes(selected: [game.code], decisions: [:]) == review.stockCodes)
+    }
     @Test func ambiguousTitleRequiresChoiceAndUnsupportedGameStaysSelected() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

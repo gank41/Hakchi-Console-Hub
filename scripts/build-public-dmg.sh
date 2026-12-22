@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+python3 scripts/check-snes-direct-recovery-inputs.py
 if [[ $# -ne 2 ]]; then
     printf 'Usage: %s /path/to/app /path/to/private-identifiers.txt\n' "$0" >&2
     exit 2
@@ -25,5 +26,6 @@ if ! /usr/bin/xattr -rs "$snapshot" > "$stage/remaining-xattrs" 2>/dev/null; the
     exit 1
 fi
 [[ ! -s "$stage/remaining-xattrs" ]] || { printf 'Staged extended attributes remain.\n' >&2; exit 1; }
+python3 scripts/check-release-compatibility-resources.py "$snapshot"
 python3 scripts/check-public-bundle-privacy.py "$snapshot" --literal-file "$identifiers"
 scripts/build-dmg.sh "$snapshot"

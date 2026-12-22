@@ -75,6 +75,57 @@ private actor BlockingRuntimeIO: RecoveryProbeIO {
 }
 @Suite(.serialized)
 struct SNESDataSnapshotCaptureTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SWIFTHAKCHI_SNES_CURRENT_DATA"] != nil),
+          arguments: ["unchanged", "replace", "edit", "after-last-read", "wrong-manifest", "later-operation"])
+    func journalRebuildChecksSnapshotBoundaries(_ scenario: String) throws {
+        let source = try #require(try snesPreparationFixture())
+        let original = try #require(ProcessInfo.processInfo.environment["SWIFTHAKCHI_SNES_CURRENT_DATA"])
+        let root = try testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let copy = root.appendingPathComponent("SNES-Current-Data-" + UUID().uuidString)
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: original), to: copy)
+        let chunk = copy.appendingPathComponent(SNESDataSnapshotPlan.name(1))
+        let manifest = try Data(contentsOf: copy.appendingPathComponent("manifest.json"))
+        let receipt = SNESDataSnapshotReceipt(directory: copy, manifestSHA256: BackupManifest.digest(manifest))
+        func load() throws -> SNESDataSnapshotPackage {
+            try SNESDataSnapshotPackage.load(receipt: receipt, source: source)
+        }
+        func changeByte() throws {
+            let file = try FileHandle(forUpdating: chunk)
+            defer { try? file.close() }
+            let byte = try #require(try file.read(upToCount: 1)?.first)
+            try file.seek(toOffset: 0)
+            try file.write(contentsOf: Data([byte ^ 1]))
+        }
+        var reachedEnd = false
+        func check() throws {
+            try SNESDataSnapshotPackage.duringJournalRebuild {
+                let first = try load()
+                if scenario == "replace" { try Data(contentsOf: chunk).write(to: chunk, options: .atomic) }
+                if scenario == "edit" { try changeByte() }
+                if scenario == "wrong-manifest" {
+                    let invalid = SNESDataSnapshotReceipt(directory: copy, manifestSHA256: String(repeating: "0", count: 64))
+                    _ = try SNESDataSnapshotPackage.load(receipt: invalid, source: source)
+                }
+                try first.revalidate()
+                let second = try load()
+                #expect(second.sha256 == first.sha256)
+                if scenario == "after-last-read" { try changeByte() }
+                reachedEnd = true
+            }
+        }
+        switch scenario {
+        case "unchanged": try check()
+        case "later-operation":
+            try check()
+            try changeByte()
+            #expect(throws: (any Error).self) { try load() }
+            #expect(throws: (any Error).self) { try check() }
+        default:
+            #expect(throws: (any Error).self) { try check() }
+            #expect(reachedEnd == (scenario == "after-last-read"))
+        }
+    }
     @Test(.enabled(if: ProcessInfo.processInfo.environment["SWIFTHAKCHI_SNES_MENU_PARENT"] != nil), arguments: ["current", "stock", "changed-record"])
     func acceptedStartupCanBeCheckedWithoutPreparingAnUpgrade(_ scenario: String) async throws {
         let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }

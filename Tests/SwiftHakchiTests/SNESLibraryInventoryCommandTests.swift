@@ -4,7 +4,7 @@ import SwiftHakchiCore
 @testable import SwiftHakchi
 
 @MainActor struct SNESLibraryInventoryCommandTests {
-    @Test(arguments: ["valid", "link", "hardlink", "game", "partial", "partial-normal", "partial-base", "partial-base-strict"])
+    @Test(arguments: ["valid", "link", "hardlink", "game", "direct-owner", "direct-owner-full", "pidof-error", "pidof-error-output", "partial", "partial-normal", "partial-base", "partial-base-strict", "compat-sfc", "compat-smc", "compat-bad-hash"])
     func fixedCommandReadsDataAndRejectsUnsafeFilesWithoutChangingThem(_ fault: String) throws {
         let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
         let data = root.appendingPathComponent("data"), runtime = root.appendingPathComponent("runtime")
@@ -32,7 +32,11 @@ import SwiftHakchiCore
             esac;;
           sha256sum) shift; exec /usr/bin/shasum -a 256 "$@";;
           uname) printf '3.4.113\\n';;
-          pidof) if test "$2" = clover-mcp; then printf '101\\n'; elif test '\(fault)' = game; then printf '102\\n'; else exit 1; fi;;
+          pidof) if test "$2" = clover-mcp; then printf '101\\n'; elif test '\(fault)' = game; then printf '102\\n';
+            elif test '\(fault)' = direct-owner && test "$2" = trial-menu-owne; then printf '102\\n';
+            elif test '\(fault)' = direct-owner-full && test "$2" = trial-menu-owner; then printf '102\\n';
+            elif test '\(fault)' = pidof-error && test "$2" = retroarch; then exit 2;
+            elif test '\(fault)' = pidof-error-output && test "$2" = retroarch; then printf '102\\n'; exit 1; else exit 1; fi;;
           readlink) if test "$3" = /proc/101/exe; then printf '/usr/bin/clover-mcp\\n'; else shift; exec /usr/bin/readlink "$@"; fi;;
           devmem) printf '0x11111111\\n';;
           *) command=$1; shift; exec "$command" "$@";;
@@ -53,8 +57,17 @@ import SwiftHakchiCore
             }
             if !fault.hasPrefix("partial-base") { try Data([1,2,3]).write(to: namespace.appendingPathComponent("menus/" + incompleteID.uuidString + "/.upload")) }
         }
+        if fault.hasPrefix("compat-") {
+            let namespace = data.appendingPathComponent("swifthakchi/snes-v2")
+            for leaf in ["objects", "menus", "descriptions"] {
+                try FileManager.default.createDirectory(at: namespace.appendingPathComponent(leaf), withIntermediateDirectories: true)
+            }
+            let rom = Data("test ROM".utf8), hash = fault == "compat-bad-hash" ? String(repeating: "f", count: 64) : BackupManifest.digest(rom)
+            let suffix = fault == "compat-smc" ? "smc" : "sfc"
+            try rom.write(to: namespace.appendingPathComponent("objects/\(hash).\(suffix)"))
+        }
         let source = try SNESLibraryInventoryCommands.script(contextSHA256: fixture.context, hwid: fixture.hwid,
-            catalogSHA256: fixture.catalog, runtimeSHA256: BackupManifest.digest(checks), librarySupport: fault.hasPrefix("partial"), challenge: challenge,
+            catalogSHA256: fixture.catalog, runtimeSHA256: BackupManifest.digest(checks), librarySupport: fault.hasPrefix("partial") || fault.hasPrefix("compat-"), challenge: challenge,
             excludingIncompleteMenu: ["partial", "partial-base", "partial-base-strict"].contains(fault) ? incompleteID : nil,
             allowIncompleteNamespace: fault == "partial-base")
         if let export = ProcessInfo.processInfo.environment["SWIFTHAKCHI_SNES_INVENTORY_ARM_EXPORT"], fault == "valid" {
@@ -82,7 +95,7 @@ import SwiftHakchiCore
         process.standardOutput = output; process.standardError = errors
         try process.run(); let raw = output.fileHandleForReading.readDataToEndOfFile(), stderr = errors.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
         #expect(try Data(contentsOf: outside) == bytes)
-        if ["valid", "partial", "partial-base"].contains(fault) {
+        if ["valid", "partial", "partial-base", "compat-sfc", "compat-smc"].contains(fault) {
             #expect(process.terminationStatus == 0, "\(String(decoding: stderr, as: UTF8.self))")
             let inventory = try SNESLibraryInventory(raw: raw, challenge: challenge, contextSHA256: fixture.context, hwid: fixture.hwid,
                 catalogSHA256: fixture.catalog, excludingIncompleteMenu: ["partial", "partial-base"].contains(fault) ? incompleteID : nil)
@@ -90,6 +103,7 @@ import SwiftHakchiCore
             #expect(inventory.incompleteNamespace == (fault == "partial-base"))
             #expect(inventory.files.count == 1 && inventory.files[0].sha256 == BackupManifest.digest(bytes))
             #expect(inventory.files[0].identity.inode > 0 && inventory.capacity.freeBytes == 64000 * 4096)
+            if fault.hasPrefix("compat-") { #expect(inventory.capacity.objects.count == 1) }
             let file = inventory.files[0], chunkID = UUID()
             let chunkSource = try SNESLibraryBackupCommands.script(contextSHA256: fixture.context, hwid: fixture.hwid,
                 runtimeSHA256: BackupManifest.digest(checks), file: file, offset: 0, challenge: chunkID)
@@ -117,7 +131,7 @@ import SwiftHakchiCore
 
         } else {
             if process.terminationStatus == 0 { #expect(throws: (any Error).self) { try fixture.parse(raw, challenge: challenge) } }
-            if fault == "game" || fault == "partial-normal" { #expect(process.terminationStatus != 0) }
+            if ["game", "direct-owner", "direct-owner-full", "pidof-error", "pidof-error-output", "partial-normal"].contains(fault) { #expect(process.terminationStatus != 0) }
         }
     }
     @Test func catalogContentIdentitySurvivesARecaptureButChangesWithOriginalContent() throws {

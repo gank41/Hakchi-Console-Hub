@@ -3,7 +3,31 @@ import Testing
 import SwiftHakchiCore
 @testable import SwiftHakchi
 
+// Model a new request to an unchanged synthetic console. Time spent waiting
+// for other main-actor tests must not age a simulated USB response. Keep
+// expiry and frame validation in the production code unchanged.
+extension SNESLibraryInventory {
+    func newTestObservation(at time: Date = Date()) throws -> SNESLibraryInventory {
+        let next = UUID()
+        var frame = rawFrame
+        let header = frame.prefix { $0 != 10 }
+        let range = try #require(header.range(of: Data(challenge.uuidString.utf8)))
+        frame.replaceSubrange(range, with: next.uuidString.utf8)
+        return try .init(raw: frame, challenge: next, contextSHA256: contextSHA256, hwid: hwid,
+                         catalogSHA256: catalogSHA256, measuredAt: time, excludingIncompleteMenu: excludedMenuID)
+    }
+}
+
 @MainActor struct SNESLibraryInventoryTests {
+    @Test func syntheticObservationIsFreshAndLeavesTheEarlierReadingIntact() throws {
+        let id = UUID(), now = Date(), earlier = now.addingTimeInterval(-61)
+        let before = try parse(frame(challenge: id), challenge: id, now: earlier)
+        let next = try before.newTestObservation(at: now)
+        #expect(next.challenge != before.challenge && next.stateSHA256 == before.stateSHA256)
+        #expect(next.capacity.measuredAt == now && before.capacity.measuredAt == earlier)
+        #expect(throws: (any Error).self) { try parse(next.rawFrame, challenge: id) }
+    }
+
     let hwid = String(repeating: "1", count: 32), context = String(repeating: "a", count: 64), catalog = String(repeating: "b", count: 64)
     func hex(_ value: String) -> String { Data(value.utf8).map { String(format: "%02x", $0) }.joined() }
     func frame(challenge: UUID, free: Int = 64000, menu: SNESLibraryMenu? = nil) throws -> Data {
@@ -11,7 +35,8 @@ import SwiftHakchiCore
         var rows = ["SWIFTHAKCHI_SNES_LIBRARY_INVENTORY_V1 " + challenge.uuidString, "CONTEXT " + context, "HWID " + hwid,
             "CATALOG " + catalog, "SPACE 4096 76800 \(free)", "NAMESPACE \(menu == nil ? "absent absent" : "ready ready")"]
         if let menu {
-            let wire = try SNESLibraryStartupScripts.manifest(for: menu), tree = BackupManifest.digest(wire)
+            let wire = try menu.description.version == 6 ? SNESLibraryStartupScripts.compatibilityCandidateManifest(for: menu) : SNESLibraryStartupScripts.manifest(for: menu)
+            let tree = BackupManifest.digest(wire)
             let selector = Data("SWIFTHAKCHI_SNES_LIBRARY_SELECTOR_V1\nMENU\n\(menu.id.uuidString)\n\(tree)\n".utf8)
             rows.append("SELECTOR library \(menu.id.uuidString) \(tree) \(BackupManifest.digest(selector))")
             rows.append("MENU library \(menu.id.uuidString) \(tree) \(wire.count) \(menu.manifest.count) \(BackupManifest.digest(menu.manifest))")
@@ -43,6 +68,24 @@ import SwiftHakchiCore
         #expect(!result.capacity.namespaceReady)
         #expect(result.files.count == 1 && result.directories.count == 1)
         #expect(throws: (any Error).self) { try parse(Data(), challenge: id) }
+    }
+    @Test(arguments: ["sfc", "smc"]) func inventoryRecognizesVerifiedCompatibilityROMsWithoutChangingBackups(_ type: String) throws {
+        let id = UUID(), original = try frame(challenge: id), reference = try parse(original, challenge: id)
+        let hash = BackupManifest.digest(Data("test ROM".utf8))
+        let frame = String(decoding: original, as: UTF8.self)
+            .replacingOccurrences(of: "NAMESPACE absent absent", with: "NAMESPACE ready ready")
+            .replacingOccurrences(of: "END\n", with: "OBJECT \(hash).\(type) 8 \(hash)\nEND\n")
+        let found = try parse(Data(frame.utf8), challenge: id)
+        #expect(found.capacity.objects[hash + "." + type]?.sha256 == hash)
+        #expect(found.snapshotSHA256 == reference.snapshotSHA256)
+        let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = SNESLibraryMaterialTests(), (review, originals) = try fixture.fixture(root)
+        let nativeMenu = try fixture.menu(review, originals)
+        #expect(try SNESLibraryCapacity.project(menu: nativeMenu, inventory: found.capacity, expectedContext: context).canFit)
+        let wrongName = frame.replacingOccurrences(of: hash + "." + type, with: String(repeating: "f", count: 64) + "." + type)
+        #expect(throws: (any Error).self) { try parse(Data(wrongName.utf8), challenge: id) }
+        let tooLarge = frame.replacingOccurrences(of: " 8 \(hash)", with: " 4194817 \(hash)")
+        #expect(throws: (any Error).self) { try parse(Data(tooLarge.utf8), challenge: id) }
     }
     @Test func currentBackupIdentityIgnoresFreeSpaceConnectionNonceAndUnusedObjects() throws {
         let first = UUID(), second = UUID(), now = Date()

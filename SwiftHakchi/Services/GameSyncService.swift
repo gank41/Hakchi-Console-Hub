@@ -177,7 +177,7 @@ actor GameSyncService {
     }
 
     /// 40x40 gray placeholder for custom games without icons
-    private static func generatePlaceholderPNG() -> Data {
+    static func generatePlaceholderPNG() -> Data {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         guard let context = CGContext(
             data: nil, width: 40, height: 40,

@@ -12,7 +12,7 @@ import Combine
 
     init(stage: SNESMenuSetupStageContext, upgrade: SNESFirmwareJournal.Prepared,
          capture: @escaping (SNESFirmwareJournal.Prepared) async throws -> URL) throws {
-        guard stage.stage == .gameFolders, let parent = stage.parent,
+        guard stage.stage != .menu, let parent = stage.parent,
               parent.operation.standardizedFileURL != upgrade.operation.standardizedFileURL else { throw SNESRuntimeBinding.failure() }
         self.upgrade = upgrade; operation = capture
     }

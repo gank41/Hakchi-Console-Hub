@@ -21,7 +21,8 @@ import SwiftHakchiCore
         let material = try SNESLibraryMaterial.freeze(menu: menu, in: newRoot)
         let reference = SNESLibraryInstallationReference(hwid: before.inventory.hwid, operationID: UUID(), reviewSHA256: String(repeating: "c", count: 64),
             catalog: root.appendingPathComponent("SNES-Original-Games-" + UUID().uuidString), catalogSHA256: String(repeating: "d", count: 64))
-        let plan = try SNESLibrarySyncPlan.prepare(material: material, backup: before, before: before.inventory, capacity: before.inventory.capacity,
+        let refreshed = try before.inventory.newTestObservation()
+        let plan = try SNESLibrarySyncPlan.prepare(material: material, backup: before, before: refreshed, capacity: refreshed.capacity,
             installation: reference, originals: originals)
         let current = try await SNESLibraryRestoreTests().backup(root, originals: originals, menu: menu)
         var rows = String(decoding: current.inventory.rawFrame, as: UTF8.self).components(separatedBy: "\n").filter { !$0.isEmpty && $0 != "END" }

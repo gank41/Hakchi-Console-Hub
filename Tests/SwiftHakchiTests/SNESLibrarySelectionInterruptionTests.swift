@@ -26,7 +26,7 @@ import SwiftHakchiCore
             let request = try SNESLibraryCleanupCommands.remove(scope: scope, preview: preview, runtimeSHA256: String(repeating: "b", count: 64), challenge: removal.challenge)
             let receipt = try SNESLibraryCleanupReceipt(request.receipt, request: request, scope: scope)
             try await reopened.finishDiscard(scope: scope, preview: preview, receipt: receipt,
-                after: SNESLibraryDiscardJournalTests().preview(scope, context: current.contextSHA256, gone: true), inventory: plan.before)
+                after: SNESLibraryDiscardJournalTests().preview(scope, context: current.contextSHA256, gone: true), inventory: plan.before.newTestObservation())
             #expect(try await reopened.phase() == .discarded)
         }
         #expect(throws: (any Error).self) { try permit.require(plan, attachment: SNESLibraryContextTests.device()) }

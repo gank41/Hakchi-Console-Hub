@@ -8,10 +8,12 @@ struct SNESLibraryContextTests {
         .init(vendorID: 0x1f3a, productID: 0xefe8, deviceVersion: version, deviceClass: 0, locationID: 123, product: product, registryEntryID: id)
     }
     @Test func nativeStartupRecognitionNeverMakesRecoveryOrOtherProductsWritable() throws {
-        for version: UInt16 in [0x6a04, 0x6a05, 0x6a06, 0x6a07, 0x6a08, 0x6a09, 0x6a0a, 0x6a0b] {
+        for version: UInt16 in [0x6a04, 0x6a05, 0x6a06, 0x6a07, 0x6a08, 0x6a09, 0x6a0a, 0x6a0b, 0x6a0c, 0x6a0d] {
             #expect(ConsoleAttachmentPolicy.kind(of: Self.device(version: version)) == .nativeSNES)
         }
-        #expect(ConsoleAttachmentPolicy.kind(of: Self.device(version: 0x6a0c)) == .unsupported)
+        #expect(ConsoleAttachmentPolicy.kind(of: Self.device(version: 0x6a0e)) == .nativeSNES)
+        #expect(ConsoleAttachmentPolicy.kind(of: Self.device(version: 0x6a0f)) == .nativeSNES)
+        #expect(ConsoleAttachmentPolicy.kind(of: Self.device(version: 0x6a10)) == .unsupported)
         #expect(ConsoleAttachmentPolicy.kind(of: Self.device(product: "classic")) == .unsupported)
         #expect(ConsoleAttachmentPolicy.kind(of: probeFEL()) == .recovery)
         #expect(ConsoleAttachmentPolicy.single([Self.device(), ConsoleAttachmentTests.legacy()]) == nil)

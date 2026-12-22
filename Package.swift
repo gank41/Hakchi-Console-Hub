@@ -62,6 +62,7 @@ let package = Package(
                 .copy("Resources/SNESCompatibilityCore"),
                 .copy("Resources/SNESCompatibilityFrontend"),
                 .copy("Resources/SNESCompatibilityProbe"),
+                .copy("Resources/SNESCompatibilityDirectOwner"),
                 .copy("Resources/SNESPortableHelpers"),
                 .copy("Resources/basehmods.tar"),
                 .copy("Resources/hakchi.hmod"),

@@ -86,6 +86,14 @@ actor SNESFirmwareTransaction {
         do {
             guard try await journal.phase()==(reviewed || mode == .preflight ? .prepared:.preflightVerified) else {throw RestoreDirectory.failure()};eligible=true
             let material=try await journal.verifiedMaterial(guard:guardValue);try guardValue.require(material)
+            if material.direction == .install, material.paths.postTrialBackup != nil {
+                _ = try guardValue.currentDataForUpgrade(material)
+            }
+            if let native = io as? NativeSNESFirmwareIO {
+                try await SNESReviewedSessionContext.$owner.withValue(owner?.id) {
+                    try await native.reserveLibraryForTransaction()
+                }
+            }
             let sessionReservation=reservation
             let sessionOwner=owner
             let (context,_)=try await withTaskCancellationHandler(operation:{
@@ -161,19 +169,20 @@ actor SNESFirmwareTransaction {
             await progress(.writingStartup);try guardValue.validate()
             try await connection.replaceReviewed(permit,proof:proof,reservation:reservation)
         } else {
-            guard mode == .write else {return}
             if m.direction == .install, m.parentOperationID != nil {
-                // Compare the current games and saves in this same recovery session,
-                // immediately before recording a firmware-write intent.
+                // Check after the temporary game test, then check again in the write session.
                 await progress(.verifying);try guardValue.validate()
                 do {
-                    try await SNESDataSnapshotLiveCheck.verify(package:m.trial.candidate.backup,source:m.source,context:context,header:header,connection:connection)
+                    let currentBackup = try guardValue.currentDataForUpgrade(m)
+                    try await SNESDataSnapshotLiveCheck.verify(package:currentBackup,source:m.source,context:context,header:header,connection:connection)
                     try guardValue.validate()
                 } catch is CancellationError {throw CancellationError()}
+                catch let changed as SNESCurrentDataChanged { throw changed }
                 catch {
-                    throw RecoveryProbeError.refused("The current games and saves could not be matched to the backup. No startup update was installed. Check the connection or make a new backup before trying again.")
+                    throw RecoveryProbeError.refused("The Mac could not finish checking the console against its backup. Check the USB connection before continuing.")
                 }
             }
+            guard mode == .write else {return}
             // From this point even lost acknowledgement or cancellation is uncertain.
             mayHaveIntent=true
             let permit=try await journal.beginWrite();try guardValue.validate()

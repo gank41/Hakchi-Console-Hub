@@ -50,13 +50,14 @@ struct SNESFirmwarePublicationUncertainError: Error, LocalizedError, Sendable {
 }
 actor SNESFirmwareJournal {
     enum Phase:String,Codable,Sendable {
-        case prepared,preflightVerified,writeIntent,readbackVerified,startupVerified,menuAccepted,stoppedBeforeWrite,uncertain
+        case prepared,preflightVerified,writeIntent,readbackVerified,startupVerified,menuAccepted,stoppedBeforeWrite,uncertain,unchangedVerified
         var unresolved:Bool {[.writeIntent,.readbackVerified,.startupVerified,.uncertain].contains(self)}
         func permits(_ next:Self,direction:SNESFirmwareMaterial.Direction,reviewedFirstInstall:Bool=false)throws {
             let valid:Bool
             switch (self,next) {
             case (.prepared,.preflightVerified),(.prepared,.stoppedBeforeWrite),(.preflightVerified,.writeIntent),(.preflightVerified,.stoppedBeforeWrite),
                  (.writeIntent,.readbackVerified),(.writeIntent,.uncertain),(.readbackVerified,.startupVerified),(.startupVerified,.menuAccepted):valid=true
+            case (.uncertain,.unchangedVerified):valid=direction == .install && !reviewedFirstInstall
             case (.readbackVerified,.menuAccepted):valid=direction == .restore
             case (.prepared,.writeIntent),(.readbackVerified,.uncertain):valid=direction == .install && reviewedFirstInstall
             default:valid=false
@@ -65,12 +66,18 @@ actor SNESFirmwareJournal {
         }
     }
     struct Prepared:Sendable {let operation:URL,reviewSHA256:String}
+    private struct UnchangedEvidence: Codable {
+        let observedSHA256: String
+        let challenges: [UUID]
+    }
     private struct Record:Codable {
+        let unchanged: UnchangedEvidence?
         let phase:Phase,planSHA256:String,previousSHA256:String?
         // Absent on older journals. New prepared records require a marker even
         // if a backup or manual cleanup has omitted that marker.
         let markerRequired:Bool?
-        init(phase:Phase,planSHA256:String,previousSHA256:String?,markerRequired:Bool?=nil) {
+        init(phase:Phase,planSHA256:String,previousSHA256:String?,markerRequired:Bool?=nil,unchanged:UnchangedEvidence?=nil) {
+            self.unchanged=unchanged
             self.phase=phase;self.planSHA256=planSHA256;self.previousSHA256=previousSHA256;self.markerRequired=markerRequired
         }
     }
@@ -91,7 +98,10 @@ actor SNESFirmwareJournal {
         self.storage=storage;self.material=material;plan=raw;self.reviewSHA256=reviewSHA256;self.afterRecordRead=afterRecordRead
     }
     static func reopen(operation:URL,reviewSHA256:String,recovery:RecoveryBootInputs) async throws->SNESFirmwareJournal {
-        let directory=try RestoreDirectory(operation),material=try rebuild(directory,review:reviewSHA256,recovery:recovery,visited:[])
+        let directory = try RestoreDirectory(operation)
+        let material = try SNESDataSnapshotPackage.duringJournalRebuild {
+            try rebuild(directory, review: reviewSHA256, recovery: recovery, visited: [])
+        }
         let checked=try SNESFirmwareGuard.prepare(material)
         return try SNESFirmwareJournal(operation:operation,reviewSHA256:reviewSHA256,material:material,guard:checked)
     }
@@ -161,7 +171,7 @@ actor SNESFirmwareJournal {
                         synchronize:@escaping @Sendable (Int32)->Int32 = { Darwin.fsync($0) })throws->Prepared {
         let input:Data
         let reviewedSeal:SNESFirmwareSourceSeal?
-        if material.firstInstall != nil {reviewedSeal=try material.validateReviewedFirstInstall()} else {reviewedSeal=nil}
+        if material.firstInstall != nil {reviewedSeal=try material.validateReviewedFirstInstall()} else {reviewedSeal=try material.checkedPostTrialBackup()?.seal}
         if let guardValue {try guardValue.require(material);input=material.geometry+material.preimage+material.target} else {input=try material.input()}
         let plan=try material.planData(),review=BackupManifest.digest(plan)
         // Refuse oversized plans before creating a journal or completion marker.
@@ -326,13 +336,34 @@ actor SNESFirmwareJournal {
         let accepted=try acceptedInstall(),value=try Self.libraryParent(material:accepted.material,review:accepted.reviewSHA256,directory:storage.operation!.url,targetRecipe:14,currentData:currentData)
         _=try acceptedInstall();try value.validate();return value
     }
-    private static func libraryParent(material:SNESFirmwareMaterial,review:String,directory:URL,legacy:Bool=false,targetRecipe:Int=10,currentData:SNESDataSnapshotReceipt?=nil)throws->SNESMenuStartupParent {
+    /// Prepares a temporary startup from the accepted installation and pinned
+    /// modules. It does not authorize installation or a console connection.
+    func hakchiModuleStartupParent(modules: SNESHakchiModuleRelease.Modules, currentData:SNESDataSnapshotReceipt?=nil)throws->SNESMenuStartupParent {
+        let accepted=try acceptedInstall(),value=try Self.libraryParent(material:accepted.material,review:accepted.reviewSHA256,directory:storage.operation!.url,targetRecipe:15,currentData:currentData,modules:modules)
+        _=try acceptedInstall();try value.validate();return value
+    }
+    /// Builds the save-publication candidate against the same accepted source.
+    /// The candidate remains a RAM-only trial and is not an installation.
+    func verifiedSaveModuleStartupParent(modules: SNESHakchiModuleRelease.Modules, currentData:SNESDataSnapshotReceipt?=nil)throws->SNESMenuStartupParent {
+        let accepted=try acceptedInstall(),value=try Self.libraryParent(material:accepted.material,review:accepted.reviewSHA256,directory:storage.operation!.url,targetRecipe:16,currentData:currentData,modules:modules)
+        _=try acceptedInstall();try value.validate();return value
+    }
+    func directModuleStartupParent(targetRecipe: Int = 18, modules: SNESHakchiModuleRelease.Modules? = nil, currentData: SNESDataSnapshotReceipt? = nil) throws -> SNESMenuStartupParent {
+        let accepted = try acceptedInstall()
+        guard [17,18].contains(targetRecipe) else { throw SNESRuntimeBinding.failure() }
+        let parent = try Self.libraryParent(material: accepted.material, review: accepted.reviewSHA256,
+            directory: storage.operation!.url, targetRecipe: targetRecipe, currentData: currentData, modules: modules)
+        _ = try acceptedInstall()
+        try parent.validate()
+        return parent
+    }
+    private static func libraryParent(material:SNESFirmwareMaterial,review:String,directory:URL,legacy:Bool=false,targetRecipe:Int=10,currentData:SNESDataSnapshotReceipt?=nil,modules:SNESHakchiModuleRelease.Modules?=nil)throws->SNESMenuStartupParent {
         let checked=try SNESFirmwareGuard.prepare(material),previous=material.trial.candidate
         guard material.direction == .install,previous.hasMenuSupport,
-              ([11,12,13,14].contains(targetRecipe) ? previous.libraryRecipeVersion == 10 : !previous.hasNativeArtworkSupport),
+              (targetRecipe >= 11 ? SNESStartupAdapterCandidate.allowsLibraryUpgrade(from: previous.libraryRecipeVersion, to: targetRecipe) : !previous.hasNativeArtworkSupport),
               (!legacy || !previous.hasLibrarySupport),
               material.parentOperationID != nil,BackupManifest.digest(try material.planData())==review else {throw RestoreDirectory.failure()}
-        let base=try SNESStartupAdapterCandidate.withLibrarySupport(previous,legacy:legacy,targetRecipe:targetRecipe)
+        let base=try SNESStartupAdapterCandidate.withLibrarySupport(previous,legacy:legacy,targetRecipe:targetRecipe,modules:modules)
         let candidate=try currentData.map {try SNESStartupAdapterCandidate.withCurrentBackup(base,receipt:$0)} ?? base
         let seal=try SNESFirmwareSourceSeal.capture(directories:[directory],files:[])
         guard try load(RestoreDirectory(directory),review:review).phase == .menuAccepted else {throw RestoreDirectory.failure()}
@@ -375,14 +406,25 @@ actor SNESFirmwareJournal {
         guard try state().phase == .menuAccepted,material.direction == .install else {throw RestoreDirectory.failure()}
         try material.validateCurrent();return try .init(material:material,reviewSHA256:reviewSHA256,directory:storage.operation!.url)
     }
+    /// Terminal record only. The previous intent is preserved and can never issue another permit.
+    func recordUnchangedUpgrade(_ proof:SNESUnchangedUpgradeProof,guard checked:SNESFirmwareGuard)throws {
+        let result=proof.result
+        guard proof.journal === self, try state().phase == .uncertain, material.direction == .install,
+              material.parentOperationID != nil, material.firstInstall == nil, material.preimage != material.target,
+              result.classification == .preimage, result.observedSHA256 == BackupManifest.digest(material.preimage),
+              result.challenges.count == 4, Set(result.challenges).count == 4 else {throw RestoreDirectory.failure()}
+        try material.source.requireObservation(result.context.observation)
+        try checked.require(material)
+        try append(.unchangedVerified,unchanged:.init(observedSHA256:result.observedSHA256,challenges:result.challenges))
+    }
     func uncertain()throws {try append(.uncertain)}
     func stoppedBeforeWrite()throws {try append(.stoppedBeforeWrite)}
     func close()throws {guard reviewedReservation==nil else {throw LegacyInspectionError.busy};try storage.closeLease()}
-    private func append(_ next:Phase,reservation:UUID?=nil)throws {
+    private func append(_ next:Phase,reservation:UUID?=nil,unchanged:UnchangedEvidence?=nil)throws {
         if let active=reviewedReservation {guard reservation==active.id else {throw LegacyInspectionError.busy}}
         else {guard reservation==nil else {throw LegacyInspectionError.busy}}
         try Task.checkCancellation();let current=try state();try current.phase.permits(next,direction:material.direction,reviewedFirstInstall:material.firstInstall != nil)
-        try storage.write(Self.encode(Record(phase:next,planSHA256:reviewSHA256,previousSHA256:current.lastSHA256)),name:String(format:"%04d.json",current.count),directory:storage.operation!)
+        try storage.write(Self.encode(Record(phase:next,planSHA256:reviewSHA256,previousSHA256:current.lastSHA256,unchanged:unchanged)),name:String(format:"%04d.json",current.count),directory:storage.operation!)
         try storage.sync(storage.operation!);try storage.sync(storage.root)
         let after=try state();guard after.phase==next,after.count==current.count+1 else {throw RestoreDirectory.failure()}
     }
@@ -431,6 +473,12 @@ actor SNESFirmwareJournal {
             guard let canonical=try JSONSerialization.jsonObject(with:encode(record)) as? NSDictionary,
                   let original=try JSONSerialization.jsonObject(with:bytes) as? [String:Any],canonical.isEqual(to:original),
                   record.planSHA256==review,record.previousSHA256==previous else {throw RestoreDirectory.failure()}
+            if record.phase == .unchangedVerified {
+                guard plan.schemaVersion==2, plan.direction == .install, plan.parentOperationID != nil,
+                      plan.targetSHA256 != plan.preimageSHA256, let proof=record.unchanged,
+                      proof.observedSHA256==plan.preimageSHA256, proof.challenges.count==4,
+                      Set(proof.challenges).count==4 else {throw RestoreDirectory.failure()}
+            } else if record.unchanged != nil {throw RestoreDirectory.failure()}
             if let phase {
                 guard record.markerRequired == nil else {throw RestoreDirectory.failure()}
                 try phase.permits(record.phase,direction:plan.direction,reviewedFirstInstall:plan.firstInstall != nil)
@@ -480,7 +528,7 @@ actor SNESFirmwareJournal {
         }
         try root.check()
     }
-    /// Preserve the original 3→4 lineage and admit only the separately reconstructed 4→5 parent.
+    /// Verify the recorded parent and the supported startup transition before preparing an upgrade.
     /// A plan's schema alone never establishes an upgrade relationship.
     static func requireUpgradeParent(_ parent:SNESMenuStartupParent,savedPlan:Data,directory:URL)throws {
         try parent.require(parent.candidate)
@@ -490,7 +538,10 @@ actor SNESFirmwareJournal {
         let plan=try JSONDecoder().decode(SNESFirmwarePlan.self,from:savedPlan)
         guard plan.direction == .install,plan.id==parent.record.operationID else {throw RestoreDirectory.failure()}
         if parent.candidate.hasLibrarySupport {
-            guard parent.installed.trial.candidate.hasMenuSupport,!parent.installed.trial.candidate.hasNativeArtworkSupport,
+            let installed = parent.installed.trial.candidate
+            let target = parent.candidate.libraryRecipeVersion
+            try SNESFirmwareMaterial.requireInstallableRecipe(target, parentRecipe: installed.libraryRecipeVersion)
+            guard installed.hasMenuSupport, !installed.hasNativeArtworkSupport || [17,18].contains(target),
                   (parent.candidate.hasNativeArtworkSupport || !parent.installed.trial.candidate.hasCleanMenuLaunch),
                   (parent.candidate.hasCleanMenuLaunch || !parent.installed.trial.candidate.hasEfficientNavigation),
                   (parent.candidate.hasEfficientNavigation || !parent.installed.trial.candidate.hasNavigationLaunchSupport),

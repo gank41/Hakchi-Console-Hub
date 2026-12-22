@@ -4,13 +4,13 @@ import SwiftHakchiCore
 struct SNESStartupTrialExpectation:Sendable {
     let hwid:String,runtimeSHA256:String,wrapperSHA256:String
     let deviceVersion:UInt16,menuWrapperSHA256:String?
-    var menuEnabled:Bool {[UInt16(0x6a05),UInt16(0x6a06),UInt16(0x6a07),UInt16(0x6a08),UInt16(0x6a09),UInt16(0x6a0a),UInt16(0x6a0b)].contains(deviceVersion)}
-    var requiresCleanMenuLaunch:Bool {[UInt16(0x6a0a),UInt16(0x6a0b)].contains(deviceVersion)}
+    var menuEnabled:Bool {[UInt16(0x6a05),UInt16(0x6a06),UInt16(0x6a07),UInt16(0x6a08),UInt16(0x6a09),UInt16(0x6a0a),UInt16(0x6a0b),UInt16(0x6a0c),UInt16(0x6a0d),UInt16(0x6a0e),UInt16(0x6a0f)].contains(deviceVersion)}
+    var requiresCleanMenuLaunch:Bool {[UInt16(0x6a0a),UInt16(0x6a0b),UInt16(0x6a0c),UInt16(0x6a0d),UInt16(0x6a0e),UInt16(0x6a0f)].contains(deviceVersion)}
     init(hwid:String,runtimeSHA256:String,wrapperSHA256:String,deviceVersion:UInt16=0x6a04,menuWrapperSHA256:String?=nil) {
         self.hwid=hwid;self.runtimeSHA256=runtimeSHA256;self.wrapperSHA256=wrapperSHA256;self.deviceVersion=deviceVersion;self.menuWrapperSHA256=menuWrapperSHA256
     }
     func validate() throws {
-        guard [UInt16(0x6a04),UInt16(0x6a05),UInt16(0x6a06),UInt16(0x6a07),UInt16(0x6a08),UInt16(0x6a09),UInt16(0x6a0a),UInt16(0x6a0b)].contains(deviceVersion),
+        guard [UInt16(0x6a04),UInt16(0x6a05),UInt16(0x6a06),UInt16(0x6a07),UInt16(0x6a08),UInt16(0x6a09),UInt16(0x6a0a),UInt16(0x6a0b),UInt16(0x6a0c),UInt16(0x6a0d),UInt16(0x6a0e),UInt16(0x6a0f)].contains(deviceVersion),
               menuEnabled ? menuWrapperSHA256.map(SNESDataSnapshotChunk.isDigest)==true : menuWrapperSHA256==nil,
               hwid.count==32,SNESRuntimeBinding.hex(hwid),hwid.contains(where:{$0 != "0"}),
               [runtimeSHA256,wrapperSHA256].allSatisfy(SNESDataSnapshotChunk.isDigest) else {throw SNESRuntimeBinding.failure()}

@@ -53,7 +53,10 @@ import SwiftHakchiCore
         _ = try await SNESLibraryCopyTransaction.run(plan: plan, journal: journal, device: SyntheticSNESCopyDevice(plan: plan, after: SNESLibraryCopyTransactionTests().after(plan), fault: "success"))
         _ = try await SNESLibrarySelectionTransaction.run(plan: plan, journal: journal, device: SyntheticSNESSelectionDevice(plan: plan, before: SNESLibraryCopyTransactionTests().after(plan), after: live, fault: "success"))
         try await journal.noteRestarted(SNESLibraryColdCheckTests().evidence(plan, suppliedInventory: live))
-        try await journal.finishKeepingPrevious(current: live)
+        // Finishing a sync after a restart requires another live read.
+        let expired = live.capacity.measuredAt.addingTimeInterval(61)
+        await #expect(throws: (any Error).self) { try await journal.finishKeepingPrevious(current: live, now: expired) }
+        try await journal.finishKeepingPrevious(current: live.newTestObservation())
         _ = try await journal.closeCompleted()
         #expect(try SNESLibraryJournal.pending(root: transactions, hwid: plan.before.hwid)?.phase == .finishedKeepingPrevious)
         // The previous backup and frozen material are still needed to validate cleanup.

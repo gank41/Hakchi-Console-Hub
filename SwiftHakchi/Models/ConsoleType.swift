@@ -80,6 +80,7 @@ enum ConsoleType: String, Codable, CaseIterable, Identifiable, Sendable {
             "md-usa": .megaDrive,
             "md-eur": .megaDrive,
             "md-jpn": .megaDrive,
+            "md-asia": .megaDrive,
         ]
         return mapping[code.lowercased()] ?? .unknown
     }

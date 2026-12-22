@@ -45,6 +45,10 @@ struct SNESInstallationProgress {
             title = "Installation not recorded"
             detail = "The saved record does not show that the startup update began. This check did not connect to the SNES."
             needsAttention = false
+        case .unchangedVerified:
+            title = "Earlier startup confirmed"
+            detail = "The console matched its previous startup twice. This attempt is closed. Keep your backups."
+            needsAttention = false
         case .stoppedBeforeWrite:
             title = "Stopped before installation"
             detail = "The saved record says this attempt stopped before changing the startup software. This check did not connect to the SNES."
@@ -73,6 +77,8 @@ struct SNESReviewedUpgradeRecord: Sendable {
     let upgrade: SNESFirmwareJournal.Prepared
     let parentMenu: SNESFirmwareJournal.Prepared?
     let phase: SNESFirmwareJournal.Phase
+    var compatibilityPlayer = false
+    var playerUpdateAvailable = false
 }
 
 struct SNESFirstInstallReviewSummary: Sendable {

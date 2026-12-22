@@ -85,17 +85,22 @@ struct RecoveryDiagnosticMain {
                         throw RecoveryProbeError.refused("A required packaged resource is missing.")
                     }
                 }
+                _ = try SNESTemporarySRAMObservation.bundledHelper()
+                _ = try SNESHakchiTemporaryDirectLaunch.bundledOwner(.descriptor)
                 print("Packaged resources are available.")
                 return
             }
             try await SNESOfflineBuildDiagnostic.dispatch(arguments, progress: {
                 FileHandle.standardError.write(Data(($0 + "\n").utf8))
             }) {
+            if let result = try await SNESLibrarySyncModel.finishKeptMenuIfRequested(arguments) { print(result); return }
             if let result = try await SNESLibraryInspectionDiagnostic.runIfPresent(arguments) { print(result); return }
             if let result = try await SNESCompatibilityInputDiagnostic.runIfPresent(arguments) { print(result); return }
             if let result = try await SNESPowerInputDiagnostic.runIfPresent(arguments) { print(result); return }
             if let result = try await SNESFrontendSupportDiagnostic.runIfPresent(arguments) { print(result); return }
             if let result = try await SNESCompatibilitySupportDiagnostic.runIfPresent(arguments) { print(result); return }
+            if let result = try await SNESPlayerBackupDiagnostic.runIfPresent(arguments, progress: { FileHandle.standardError.write(Data(($0.title + "\n").utf8)) },
+                detail: { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }) { print(result); return }
             if let result = try await SNESLibraryStartupDiagnostic.runIfPresent(arguments, progress: {
                 FileHandle.standardError.write(Data(($0.title + "\n").utf8))
             }) { print(result); return }
@@ -218,6 +223,89 @@ struct RecoveryDiagnosticMain {
                     await client.disconnect()
                     print(String(decoding: result.stdoutData, as: UTF8.self), terminator: "")
                 } catch { await client.disconnect(); throw error }
+                return
+            }
+            if arguments == ["--read-snes-startup-child-status"] {
+                try RecoveryProbeUSBRegistry.requireOrdinaryAppClosed()
+                let devices = try RecoveryProbeUSBRegistry.inventory()
+                let data = try await SNESStartupChildStatusDiagnostic.capture(devices: devices) { device in
+                    let client = LegacyInspectionClient(transport: SNESStartupTrialUSBTransport(expected: device), maximumOutputBytes: 32)
+                    try await client.connect(timeoutMilliseconds: 5000)
+                    do {
+                        let result = try await client.readSNESStartupTrialChildStatus()
+                        guard result.succeeded else { throw RecoveryProbeError.refused("The temporary player exit record is unavailable.") }
+                        await client.disconnect()
+                        return result.stdoutData
+                    } catch { await client.disconnect(); throw error }
+                }
+                FileHandle.standardOutput.write(data)
+                return
+            }
+            if arguments == ["--read-snes-startup-progress"] {
+                try RecoveryProbeUSBRegistry.requireOrdinaryAppClosed()
+                let devices = try RecoveryProbeUSBRegistry.inventory()
+                let data = try await SNESStartupProgressDiagnostic.capture(devices: devices) { device in
+                    let client = LegacyInspectionClient(transport: SNESStartupTrialUSBTransport(expected: device), maximumOutputBytes: 120)
+                    try await client.connect(timeoutMilliseconds: 5000)
+                    do {
+                        let result = try await client.readSNESStartupTrialProgress()
+                        guard result.succeeded else { throw RecoveryProbeError.refused("The temporary launcher progress record is unavailable.") }
+                        await client.disconnect()
+                        return result.stdoutData
+                    } catch { await client.disconnect(); throw error }
+                }
+                FileHandle.standardOutput.write(data)
+                return
+            }
+            if arguments == ["--read-snes-startup-failure"] {
+                try RecoveryProbeUSBRegistry.requireOrdinaryAppClosed()
+                let devices = try RecoveryProbeUSBRegistry.inventory()
+                let data = try await SNESStartupFailureDiagnostic.capture(devices: devices) { device in
+                    let client = LegacyInspectionClient(transport: SNESStartupTrialUSBTransport(expected: device), maximumOutputBytes: 80)
+                    try await client.connect(timeoutMilliseconds: 5000)
+                    do {
+                        let result = try await client.readSNESStartupTrialFailure()
+                        guard result.succeeded else { throw RecoveryProbeError.refused("The temporary launcher failure record is unavailable.") }
+                        await client.disconnect()
+                        return result.stdoutData
+                    } catch { await client.disconnect(); throw error }
+                }
+                FileHandle.standardOutput.write(data)
+                return
+            }
+            if arguments == ["--read-snes-startup-lifecycle"] {
+                try RecoveryProbeUSBRegistry.requireOrdinaryAppClosed()
+                let devices = try RecoveryProbeUSBRegistry.inventory()
+                let data = try await SNESStartupLifecycleDiagnostic.capture(devices: devices) { device in
+                    let client = LegacyInspectionClient(transport: SNESStartupTrialUSBTransport(expected: device), maximumOutputBytes: 4096)
+                    try await client.connect(timeoutMilliseconds: 5000)
+                    do {
+                        let result = try await client.readSNESStartupTrialLifecycle()
+                        guard result.succeeded else { throw RecoveryProbeError.refused("The temporary launcher record is unavailable.") }
+                        await client.disconnect()
+                        return result.stdoutData
+                    } catch { await client.disconnect(); throw error }
+                }
+                FileHandle.standardOutput.write(data)
+                return
+            }
+            if arguments == ["--read-snes-startup-processes"] || arguments == ["--read-snes-startup-processes-raw"] {
+                try RecoveryProbeUSBRegistry.requireOrdinaryAppClosed()
+                let devices = try RecoveryProbeUSBRegistry.inventory()
+                let read: @Sendable (RecoveryProbeUSBDevice) async throws -> Data = { device in
+                    let client = LegacyInspectionClient(transport: SNESStartupTrialUSBTransport(expected: device), maximumOutputBytes: 65536)
+                    try await client.connect(timeoutMilliseconds: 5000)
+                    do {
+                        let result = try await client.readSNESHakchiTrialProcesses()
+                        guard result.succeeded else { throw RecoveryProbeError.refused("The temporary startup process snapshot failed.") }
+                        await client.disconnect()
+                        return result.stdoutData
+                    } catch { await client.disconnect(); throw error }
+                }
+                let data = try await (arguments == ["--read-snes-startup-processes-raw"]
+                    ? SNESStartupProcessDiagnostic.captureRaw(devices: devices, read: read)
+                    : SNESStartupProcessDiagnostic.capture(devices: devices, read: read))
+                FileHandle.standardOutput.write(data)
                 return
             }
             if arguments == ["--read-snes-ram-menu-processes"] {

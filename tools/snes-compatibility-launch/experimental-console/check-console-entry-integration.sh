@@ -47,7 +47,7 @@ if [ -n "${HC_MANAGER_TIME_RECORD_INPUT:-}" ] && [ -n "${HC_MANAGER_TIME_INVENTO
 fi
 # Invalid title and corrupted ROM must fail before the fixture runner starts.
 if HC_ENTRY_ROOT="$d" HC_ENTRY_CHILD="$d/missing" "$d/entry" --game CLV-U-ABCDE --rom /var/lib/swifthakchi/snes-v2/objects/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad.sfc --title-code CLV-U-WRONG --wait-transition-fd 28 --start-transition-fd 31 --finish-transition-fd 33 --save-data-backing-file /var/lib/clover/profiles/0/CLV-U-ABCDE/cartridge.sram > "$d/invalid.out" 2> "$d/invalid.err"; then exit 1; fi
-rg -q 'Invalid compatibility menu request' "$d/invalid.err"
+grep -Fq 'Invalid compatibility menu request' "$d/invalid.err"
 printf bad > "$d/objects/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad.sfc"
 if HC_ENTRY_ROOT="$d" HC_ENTRY_CHILD="$d/missing" "$d/entry" --game CLV-U-ABCDE --rom /var/lib/swifthakchi/snes-v2/objects/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad.sfc --title-code CLV-U-ABCDE --wait-transition-fd 28 --start-transition-fd 31 --finish-transition-fd 33 --save-data-backing-file /var/lib/clover/profiles/0/CLV-U-ABCDE/cartridge.sram > "$d/invalid.out" 2> "$d/invalid.err"; then exit 1; fi
-rg -q 'Compatibility ROM could not be verified' "$d/invalid.err"
+grep -Fq 'Compatibility ROM could not be verified' "$d/invalid.err"

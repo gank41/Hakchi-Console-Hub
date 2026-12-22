@@ -1,13 +1,26 @@
 import SwiftUI
 import AppKit
 
+/// Diagnostic commands belong to the separate command-line build. Refuse
+/// them before constructing AppState, which otherwise starts USB discovery.
+enum GUICommandLineSafety {
+    static func isUnsupportedCommand(_ arguments: [String]) -> Bool {
+        arguments.dropFirst().contains { $0.hasPrefix("--") }
+    }
+}
+
 #if !RECOVERY_DIAGNOSTIC && !RECOVERY_ASSISTANT
 @main
 #endif
 struct SwiftHakchiApp: App {
-    @StateObject private var appState = AppState(startDeviceMonitoring: ProcessInfo.processInfo.environment["SWIFTHAKCHI_DISABLE_USB_MONITOR"] != "1")
+    @StateObject private var appState: AppState
 
     init() {
+        guard !GUICommandLineSafety.isUnsupportedCommand(ProcessInfo.processInfo.arguments) else {
+            FileHandle.standardError.write(Data("This command requires the separate recovery diagnostic. No USB discovery was started.\n".utf8))
+            exit(2)
+        }
+        _appState = StateObject(wrappedValue: AppState(startDeviceMonitoring: ProcessInfo.processInfo.environment["SWIFTHAKCHI_DISABLE_USB_MONITOR"] != "1"))
         // When running via `swift run` (not from a .app bundle), macOS treats
         // the process as a background/CLI tool — no dock icon, no menu bar.
         // Setting .regular makes it behave as a normal GUI app.
@@ -75,7 +88,8 @@ struct FileCommands: Commands {
                 Task { await appState.syncGames() }
             }
             .keyboardShortcut("s")
-            .disabled(!appState.deviceManager.canInteract || appState.taskRunner.isRunning || appState.isPreparingSync)
+            .disabled(appState.isGenesisLibrary ? !appState.canReviewGenesis :
+                (!appState.deviceManager.canInteract || appState.taskRunner.isRunning || appState.isPreparingSync))
         }
     }
 }
@@ -170,6 +184,10 @@ struct KernelCommands: Commands {
                 Button("Set Up SNES…") { appState.reviewSNESBackup() }
                     .keyboardShortcut("i", modifiers: [.command, .shift])
                     .disabled(appState.taskRunner.isRunning || appState.isPreparingSync || appState.gameManager.isLoading)
+            } else if config.lastConsoleType == .megaDrive {
+                Button("Set Up Genesis…") { appState.reviewGenesis() }
+                    .keyboardShortcut("i", modifiers: [.command, .shift])
+                    .disabled(!appState.canReviewGenesis)
             } else if showAdvancedFeatures {
                 Button("Install Kernel (Persistent)") { appState.requestFlash(.installHakchi) }
                     .keyboardShortcut("i", modifiers: [.command, .shift])
@@ -235,8 +253,8 @@ struct ToolsCommands: Commands {
                     .disabled(appState.deviceManager.legacyReport == nil || appState.taskRunner.isRunning
                               || appState.isPreparingSync || appState.gameManager.isLoading)
             }
-            Button("Sync Library / Update Game Library…") { appState.reviewLibrarySync() }
-                .disabled(!appState.canReviewLibrarySync)
+            Button(appState.isGenesisLibrary ? "Sync to USB Drive…" : "Sync Library / Update Game Library…") { appState.reviewLibrarySync() }
+                .disabled(!appState.canRequestSync)
             if showAdvancedFeatures {
                 Button("Reclaim Console Space…") { appState.reviewLegacyArchiveReclaim() }
                     .disabled(appState.deviceManager.legacyReport == nil || appState.taskRunner.isRunning

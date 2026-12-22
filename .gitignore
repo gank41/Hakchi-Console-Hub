@@ -13,3 +13,9 @@ __pycache__/
 /Builds/
 /Distributions/
 /Hakchi Console Hub.app
+
+# Private local migration and interrupted-sync test workspaces
+/accepted-migration-*/
+/accepted-trial-migration-*/
+/legacy-migration-*/
+/sync-store-race-*/

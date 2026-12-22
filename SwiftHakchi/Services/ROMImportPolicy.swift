@@ -10,10 +10,10 @@ enum ROMImportPolicy {
         if console == .megaDrive { return ["md", "bin", "gen"] }
         return []
     }
-    static let guidance = "Add game files or ZIP/7z archives. Only extracted games are copied into the library; your original files stay on your Mac. NES: .nes/.fds. SNES: .sfc/.smc/.sfrom. Genesis: .md/.bin/.gen. Importing does not change a console. Sync Library checks compatibility for a supported connected console; Genesis console sync is not available yet."
+    static let guidance = "Add game files or ZIP/7z archives. Only extracted games are copied into the library; your original files stay on your Mac. NES: .nes/.fds. SNES: .sfc/.smc/.sfrom. Genesis: .md/.bin/.gen. Importing does not change a console. Sync Library checks compatibility for a supported connected console; Genesis can copy selected games to a USB drive for a Mini with Hakchi."
     static func libraryGuidance(for console: ConsoleType) -> String {
         if console == .megaDrive {
-            return "Genesis: .md/.bin/.gen · ZIP/7z accepted · Console sync is not available yet."
+            return "Genesis: .md/.bin/.gen · ZIP/7z accepted · USB menus need Hakchi on your Mini."
         }
         if console.isSNES { return "SNES: .sfc/.smc/.sfrom · ZIP/7z archives accepted." }
         if console.isNES { return "NES: .nes/.fds · ZIP/7z archives accepted." }

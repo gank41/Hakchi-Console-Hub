@@ -139,14 +139,14 @@ extension SNESLibraryInstallationIndex {
     /// Migration/discovery only. The selected reference is fully reopened before it is cached or used.
     static func discover(hwid: String, deviceVersion: UInt16, journals: URL, backups: [URL]) throws -> SNESLibraryInstallationReference? {
         _ = try name(hwid)
-        guard (UInt16(0x6a04)...UInt16(0x6a0b)).contains(deviceVersion), backups.count <= 16 else { throw SNESLibraryInstallation.failure() }
+        guard (UInt16(0x6a04)...UInt16(0x6a0f)).contains(deviceVersion), backups.count <= 16 else { throw SNESLibraryInstallation.failure() }
         let records = try SNESFirmwareJournal.acceptedReferences(root: journals, hwid: hwid)
         var matching: [SNESLibraryFirmwareReference] = []
         for record in records where record.isCurrentCandidate {
             let directory = try RestoreDirectory(record.candidate), raw = try directory.read("manifest.json", maximum: 65536)
             guard let m = try JSONSerialization.jsonObject(with: raw) as? [String: Any], m["imageSHA256"] as? String == record.imageSHA256 else { throw SNESLibraryInstallation.failure() }
             let version = m["schemaVersion"] as? Int
-            if let version,(3...10).contains(version),deviceVersion==UInt16(version)+0x6a01 {matching.append(record)}
+            if let version, ((3...10).contains(version) && deviceVersion==UInt16(version)+0x6a01 || version == 15 && deviceVersion == 0x6a0c || version == 16 && deviceVersion == 0x6a0d || version == 17 && deviceVersion == 0x6a0e || version == 18 && deviceVersion == 0x6a0f) {matching.append(record)}
         }
         guard matching.count <= 1 else { throw SNESLibraryInstallation.failure() }
         guard let current = matching.first else { return nil }

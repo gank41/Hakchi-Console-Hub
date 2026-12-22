@@ -129,7 +129,7 @@ struct GameGridView: View {
             if config.lastConsoleType == .megaDrive {
                 let count = GenesisLauncherReadiness.optionalEmulatorCount(appState.gameManager.games)
                 if count > 0 {
-                    Text("\(count) added \(count == 1 ? "game is" : "games are") set to use RetroArch, which must be installed on the console. New imports are prepared for the built-in emulator. Genesis sync is not available yet.")
+                    Text("\(count) added \(count == 1 ? "game is" : "games are") set to use RetroArch, which must be installed on the console. New imports are prepared for the built-in emulator. USB game menus require a Mini with Hakchi.")
                         .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12)
                 }
             }

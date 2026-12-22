@@ -19,12 +19,16 @@ trap 'rm -rf -- "$stage"' EXIT
 cat > "$stage/Read Me.txt" <<TEXT
 $product $version (build $build)
 
-Drag $product into Applications to install this development preview.
+Quit the old app. Drag $product into Applications, eject this disk image and open the copy in Applications. Updating the app leaves the console alone.
 No game ROMs are included. Your existing console games and saves stay on the console until you review a change in the app.
 
 Use Add Game Files to copy your files into the Mac library. Settings > Storage shows the Games and Backups folders.
 
-Hardware testing so far: NES library sync on an already modified NES, and native US SNES setup and library sync. First-time setup on a stock NES and other console models still need independent hardware testing.
+For a first-generation Genesis or Mega Drive Mini, choose Set Up Genesis for the experimental console-data backup. Sync to USB Drive creates a separate game menu for a Mini that already has Hakchi USB support. This preview cannot install Sega startup software or restore Sega backups. Hardware testing is pending.
+
+Many US SNES games work with the included player. Games from other regions are experimental. For the optional player, use Set Up SNES and save inside the game before RESET. Player updates are separate from Mac app updates.
+
+Read the step-by-step guide at https://github.com/gank41/Hakchi-Console-Hub/blob/main/docs/QUICK-START.md
 
 This preview is not signed with a Developer ID or notarized by Apple. macOS may warn you before opening it. Check the project page for current console support and instructions.
 TEXT

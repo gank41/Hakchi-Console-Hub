@@ -3,7 +3,8 @@ import Foundation
 enum SNESLibraryWorkflowPhase: Equatable {
     enum Action: Equatable { case prepare, createBackup, clearDeferred, copy, show, checkRestart, confirmTest, finish, discard, close, rollback, checkRollbackRestart }
     case reading, review, backupNeeded, deferredReady, preparing, ready, copying, copied, savingSelection, restart, checkingRestart, testing, savingBackup, checkingCompletion, clearingPrevious, readyToFinish, finishing, readyToDiscard, discarding, cancelled, complete, needsSetup, interrupted, readyToRollback, returningPrevious, rollbackRestart
-    var isBusy: Bool { [.reading, .preparing, .copying, .savingSelection, .checkingRestart, .savingBackup, .checkingCompletion, .clearingPrevious, .finishing, .discarding, .returningPrevious].contains(self) }
+    case checkingGameSave
+    var isBusy: Bool { [.checkingGameSave, .reading, .preparing, .copying, .savingSelection, .checkingRestart, .savingBackup, .checkingCompletion, .clearingPrevious, .finishing, .discarding, .returningPrevious].contains(self) }
     var isTerminal: Bool { self == .complete || self == .cancelled }
     var canEdit: Bool { self == .review || self == .ready }
     /// Steps describe the normal sync only. Recovery and interruptions have their own instructions.
@@ -53,6 +54,7 @@ enum SNESLibraryWorkflowPhase: Equatable {
     }
     var progressTitle: String {
         switch self {
+        case .checkingGameSave: "Checking the selected game’s save folder…"
         case .returningPrevious: "Restoring the console’s previous game menu…"
         case .reading: "Reading the console and selected games…"
         case .preparing: "Preparing your games and checking the Mac backup…"
@@ -69,6 +71,7 @@ enum SNESLibraryWorkflowPhase: Equatable {
     }
     var progressDetail: String {
         switch self {
+        case .checkingGameSave: "The app is looking for a save that was interrupted when the compatibility player closed."
         case .reading: "The app is checking what is on your console and what you selected on your Mac."
         case .preparing: "A backup helps you recover your games and saves if you need them later. This can take several minutes."
         case .copying: "The app is copying and checking the game files. Your current game menu stays available until the next step."

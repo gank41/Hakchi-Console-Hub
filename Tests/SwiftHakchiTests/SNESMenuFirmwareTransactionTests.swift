@@ -25,28 +25,58 @@ private actor SNESFirmwareWithoutDataHash: SNESFirmwareIO {
 
 @Suite(.serialized)
 struct SNESMenuFirmwareTransactionTests {
- @Test(.enabled(if:ProcessInfo.processInfo.environment["SWIFTHAKCHI_SNES_MENU_PLAYED"] != nil),arguments:["changed-data","no-hash","none"])
- func upgradeChecksCurrentBackupInTheWriteSession(_ fault:String) async throws {
+ @Test(.enabled(if:ProcessInfo.processInfo.environment["SWIFTHAKCHI_SNES_MENU_PLAYED"] != nil),arguments:["changed-data","no-hash","none"], [false,true])
+ func upgradeChecksCurrentBackupInEachSession(_ fault:String, writing:Bool) async throws {
   let root=try testDirectory();defer{try? FileManager.default.removeItem(at:root)}
   let (parentJournal,parentOp)=try await menuStartupParentFixture(root),accepted=try await parentJournal.acceptedInstall(),parent=try await parentJournal.menuStartupParent();try await parentJournal.close()
   let inputs=try menuFirmwareInputs(),paths=try menuFirmwarePaths(accepted.material)
   let material=try SNESFirmwareMaterial.upgrade(parent:parent,paths:paths,recovery:inputs),checked=try SNESFirmwareGuard.prepare(material)
   let prepared=try SNESFirmwareJournal.prepare(material:material,root:parentOp.deletingLastPathComponent(),guard:checked)
   let journal=try await SNESFirmwareJournal.reopen(operation:prepared.operation,reviewSHA256:prepared.reviewSHA256,recovery:inputs)
-  try await journal.preflightVerified()
+  if writing {try await journal.preflightVerified()}
+  let mode:SNESFirmwareTransaction.Mode = writing ? .write : .preflight
   let fake=SNESFirmwareFakeIO(material:material,fault:fault)
   let io:any SNESFirmwareIO = fault == "no-hash" ? SNESFirmwareWithoutDataHash(fake) : fake
   if fault != "none" {
    await #expect(throws:(any Error).self) {
-    try await SNESFirmwareTransaction(wait:{}).run(mode:.write,journal:journal,guard:checked,inputs:inputs,io:io)
+    try await SNESFirmwareTransaction(wait:{}).run(mode:mode,journal:journal,guard:checked,inputs:inputs,io:io)
    }
   } else {
-   _=try await SNESFirmwareTransaction(wait:{}).run(mode:.write,journal:journal,guard:checked,inputs:inputs,io:io)
+   _=try await SNESFirmwareTransaction(wait:{}).run(mode:mode,journal:journal,guard:checked,inputs:inputs,io:io)
   }
   #expect(await fake.dataHashes == (fault == "no-hash" ? 0 : 1))
-  #expect(await fake.writes == (fault == "none" ? 1 : 0))
-  #expect(try await journal.phase() == (fault == "none" ? .readbackVerified : .stoppedBeforeWrite))
+  #expect(await fake.writes == (writing && fault == "none" ? 1 : 0))
+  #expect(try await journal.phase() == (fault == "none" ? (writing ? .readbackVerified : .preflightVerified) : .stoppedBeforeWrite))
   try await journal.close()
+ }
+ @Test(.enabled(if: ProcessInfo.processInfo.environment["SWIFTHAKCHI_SNES_POST_TRIAL_BACKUP"] != nil))
+ func postTrialBackupKeepsThePlayedStartupAndIsRequiredForTheUpdate() async throws {
+  let root = try testDirectory()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let (journal, operation) = try await menuStartupParentFixture(root)
+  let parent = try await journal.menuStartupParent()
+  let accepted = try await journal.acceptedInstall()
+  try await journal.close()
+  let inputs = try menuFirmwareInputs()
+  var paths = try menuFirmwarePaths(accepted.material)
+  let directory = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["SWIFTHAKCHI_SNES_POST_TRIAL_BACKUP"]))
+  let manifest = try Data(contentsOf: directory.appendingPathComponent("manifest.json"))
+  let receipt = SNESDataSnapshotReceipt(directory: directory, manifestSHA256: BackupManifest.digest(manifest))
+  paths.postTrialBackup = receipt
+  let material = try SNESFirmwareMaterial.upgrade(parent: parent, paths: paths, recovery: inputs)
+  let guardForHistory = try SNESFirmwareGuard.prepare(material)
+  #expect(throws: (any Error).self) { try guardForHistory.currentDataForUpgrade(material) }
+  let checked = try SNESFirmwareGuard.prepare(material, applyingUpgrade: true)
+  let current = try checked.currentDataForUpgrade(material)
+  #expect(current.manifestSHA256 == receipt.manifestSHA256 && current.sha256 != material.trial.candidate.backup.sha256)
+  let prepared = try SNESFirmwareJournal.prepare(material: material, root: operation.deletingLastPathComponent(), guard: checked)
+  let reopened = try await SNESFirmwareJournal.reopen(operation: prepared.operation, reviewSHA256: prepared.reviewSHA256, recovery: inputs)
+  let recovered = try await reopened.verifiedMaterial()
+  #expect(recovered.paths.postTrialBackup == receipt && recovered.proof.playedSHA256 == material.proof.playedSHA256)
+  try await reopened.close()
+  paths.postTrialBackup = .init(directory: directory, manifestSHA256: String(repeating: "0", count: 64))
+  let wrong = try SNESFirmwareMaterial.upgrade(parent: parent, paths: paths, recovery: inputs)
+  #expect(throws: (any Error).self) { try SNESFirmwareGuard.prepare(wrong, applyingUpgrade: true) }
  }
  @Test(.enabled(if:ProcessInfo.processInfo.environment["SWIFTHAKCHI_SNES_MENU_PLAYED"] != nil),arguments:["none","preimage","write","parent-change"])
  func reconstructsUpgradeAndOriginalRestoreWithoutRetry(_ fault:String) async throws {

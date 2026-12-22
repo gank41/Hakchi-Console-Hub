@@ -4,7 +4,7 @@ import os
 @testable import SwiftHakchi
 
 struct SNESMenuFirmwareDiagnosticTests {
- @Test(arguments:[["--prepare-snes-menu-firmware"],["--prepare-snes-menu-firmware","relative"],["--prepare-snes-menu-firmware","/tmp/request","extra"],["--prepare-snes-library-firmware"],["--prepare-snes-library-firmware","relative"],["--prepare-snes-library-firmware","/tmp/request","extra"]])
+ @Test(arguments:[["--prepare-snes-menu-firmware"],["--prepare-snes-menu-firmware","relative"],["--prepare-snes-menu-firmware","/tmp/request","extra"],["--prepare-snes-library-firmware"],["--prepare-snes-library-firmware","relative"],["--prepare-snes-library-firmware","/tmp/request","extra"],["--prepare-snes-persistent-player-firmware"],["--prepare-snes-persistent-player-firmware","relative"]])
  func malformedRequestCannotLoadInputs(_ args:[String]) async throws {
   let calls=OSAllocatedUnfairLock(initialState:0)
   await #expect(throws:(any Error).self){try await SNESMenuFirmwareDiagnostic.runIfPresent(args,loadInputs:{calls.withLock{$0+=1};throw SNESRuntimeBinding.failure()})}

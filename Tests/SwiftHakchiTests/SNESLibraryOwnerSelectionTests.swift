@@ -16,7 +16,7 @@ struct SNESLibraryOwnerSelectionTests {
         #expect(chosen.reference == cached && chosen.owner == cached.operationID.uuidString)
         #expect(await calls.values == ["resolve"])
     }
-    @Test(arguments: [UInt16(0x6a07),UInt16(0x6a0b)]) func reconnectAfterAnUpgradeResolvesTheAcceptedMatchingVersionInsteadOfKeepingTheOldHint(_ upgradedVersion:UInt16) async throws {
+    @Test(arguments: [UInt16(0x6a07),UInt16(0x6a0b),UInt16(0x6a0d)]) func reconnectAfterAnUpgradeResolvesTheAcceptedMatchingVersionInsteadOfKeepingTheOldHint(_ upgradedVersion:UInt16) async throws {
         let old = reference(), updated = reference(), calls = SNESOwnerSelectionCalls()
         let chosen = try await SNESLibraryOwnerSelection.choose(cached: old, deviceVersion: upgradedVersion, resolve: { ref in
             await calls.add(ref == old ? "old" : "new")

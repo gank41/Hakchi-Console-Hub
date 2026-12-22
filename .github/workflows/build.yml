@@ -23,6 +23,11 @@ jobs:
         run: swift build
       - name: Run tests
         run: swift test --no-parallel
+      - name: Check compatibility resource packaging
+        run: |
+          python3 scripts/test-release-compatibility-resources.py
+          python3 scripts/test-snes-direct-recovery-inputs.py
+          python3 scripts/check-snes-direct-recovery-inputs.py
       - name: Check experimental SNES launcher host fixtures
         working-directory: tools/snes-compatibility-launch/experimental-console
         run: |

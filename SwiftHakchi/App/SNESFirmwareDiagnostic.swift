@@ -4,7 +4,7 @@ import Foundation
 enum SNESFirmwareDiagnostic {
     static func handles(_ action:String?)->Bool {
         guard let action else {return false}
-        return ["--prepare-snes-firmware","--preflight-snes-firmware","--write-snes-firmware","--check-snes-installed-startup","--accept-snes-firmware","--prepare-snes-stock-restore","--inspect-snes-firmware"].contains(action)
+        return ["--prepare-snes-firmware","--preflight-snes-firmware","--write-snes-firmware","--check-snes-installed-startup","--accept-snes-firmware","--prepare-snes-stock-restore","--inspect-snes-firmware","--check-unchanged-snes-upgrade"].contains(action)
     }
     static func runIfPresent(_ args:[String],
         loadInputs:@Sendable () async throws->RecoveryBootInputs={try PayloadService.shared.pinnedRecoveryInputs()},
@@ -59,10 +59,13 @@ enum SNESFirmwareDiagnostic {
             case "--check-snes-installed-startup":guard phase == .readbackVerified else {throw RestoreDirectory.failure()}
             case "--accept-snes-firmware":guard [.startupVerified,.readbackVerified].contains(phase) else {throw RestoreDirectory.failure()}
             case "--prepare-snes-stock-restore":guard [.readbackVerified,.startupVerified,.menuAccepted].contains(phase) else {throw RestoreDirectory.failure()}
+            case "--check-unchanged-snes-upgrade":guard phase == .uncertain else {throw RestoreDirectory.failure()}
             case "--inspect-snes-firmware":guard [.writeIntent,.uncertain,.readbackVerified].contains(phase) else {throw RestoreDirectory.failure()}
             default:throw RestoreDirectory.failure()
             }
-            let material=try await journal.verifiedMaterial(),checked=try SNESFirmwareGuard.prepare(material)
+            let material=try await journal.verifiedMaterial()
+            let checkingUpdate = ["--preflight-snes-firmware","--write-snes-firmware"].contains(action)
+            let checked=try SNESFirmwareGuard.prepare(material, applyingUpgrade:checkingUpdate)
             if action=="--accept-snes-firmware" {
                 guard phase==(material.direction == .install ? .startupVerified:.readbackVerified) else {throw RestoreDirectory.failure()}
                 try checked.require(material);try await journal.acceptMenu();try await journal.close()
@@ -91,13 +94,15 @@ enum SNESFirmwareDiagnostic {
                                  "userGameplayConfirmed":false,"normalStartup":try JSONSerialization.jsonObject(with:Data(result.export().utf8)),
                                  "status":"The installed startup connection is verified. Test a built-in game, picture, sound and controls before accepting."])
             }
-            if action=="--inspect-snes-firmware" {
-                let result=try await SNESFirmwareInspection().run(journal:journal,guard:checked,inputs:recovery,io:makeReadIO(material.source,material.reader),progress:progress)
+            let resolving = action=="--check-unchanged-snes-upgrade"
+            if action=="--inspect-snes-firmware" || resolving {
+                let result=try await SNESFirmwareInspection().run(journal:journal,guard:checked,inputs:recovery,io:makeReadIO(material.source,material.reader),resolveUnchangedUpgrade:resolving,progress:progress)
+                let finalPhase=try await journal.phase()
                 try await journal.close()
-                return try json(["operation":operation.path,"reviewSHA256":args[2],"phase":phase.rawValue,"firmwareWriteRequested":false,
+                return try json(["operation":operation.path,"reviewSHA256":args[2],"phase":finalPhase.rawValue,"firmwareWriteRequested":false,
                                  "classification":result.classification.rawValue,"observedSHA256":result.observedSHA256,"challenges":result.challenges.map(\.uuidString),
                                  "context":try JSONSerialization.jsonObject(with:JSONEncoder().encode(SNESDataSnapshotResult.RecoverySessionContextRecord(result.context))),
-                                 "status":"The startup area was read twice. No write was retried and the saved operation remains blocked for review."])
+                                 "status":finalPhase == .unchangedVerified ? "Both reads matched the earlier startup. This attempt is closed. No firmware was written." : "The startup area was read twice. No write was retried and the saved operation remains blocked for review."])
             }
             let writing=action=="--write-snes-firmware",io=try makeIO(material,checked)
             _=try await SNESFirmwareTransaction().run(mode:writing ? .write:.preflight,journal:journal,guard:checked,inputs:recovery,io:io,progress:progress)
@@ -105,14 +110,17 @@ enum SNESFirmwareDiagnostic {
             try await journal.close()
             return try json(["operation":operation.path,"reviewSHA256":args[2],"phase":writing ? "readbackVerified":"preflightVerified",
                              "firmwareWritten":writing,"USBOpened":true,"fullFactoryResetPerformed":false,
-                             "status":writing ? "Console startup was written once and its complete readback is verified. Return to normal startup and check a built-in game.":"Console preparation passed. No firmware was installed. Return to normal startup and check a built-in game."])
+                             "status":writing ? "Console startup was written once and its complete readback is verified. Return to normal startup and check a built-in game.":"The read-only installation check passed. Leave the console connected while you review the installation."])
         } catch {
             detail(Self.failureDetail(error));try? await journal.close()
-            if error is SNESFirmwareTransactionError {throw error}
+            if error is SNESFirmwareTransactionError || error is SNESCurrentDataChanged {throw error}
             throw RecoveryProbeError.refused("The console operation did not finish. Preserve its saved record and diagnostic details for inspection. Do not retry a firmware write automatically.")
         }
     }
     static func failureMessage(arguments:[String],error:any Error)->String {
+        if error is SNESCurrentDataChanged {
+            return error.localizedDescription + " No firmware was written.\n"
+        }
         if arguments.first=="--write-snes-firmware" {
             return "The SNES update was not verified as complete. Keep power and USB connected. Do not restart or retry; inspect the saved operation first.\n"+failureDetail(error)+"\n"
         }

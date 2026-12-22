@@ -127,6 +127,29 @@ actor NativeSNESFirmwareIO: SNESFirmwareIO, SNESDataHashIO, SNESReviewedFirmware
     private let base: any SNESActiveBoot2IO
     private let shell: any SNESFirmwareShell
     private let testLibraryRoot: URL?
+    private var transactionLease: RestoreJournalStorage?
+
+    // Reserve the library before a transaction touches USB. Keep the same lock
+    // until dispatch or disconnect, including while the backup is compared.
+    func reserveLibraryForTransaction() throws {
+        try beginPublicOperation()
+        defer { endPublicOperation() }
+        guard transactionLease == nil, !bootRequested, !connectRequested, publicOperations == 1 else {
+            throw LegacyInspectionError.busy
+        }
+        transactionLease = try SNESLibraryJournal.firmwareLease(hwid: material.trial.expectedHWID,
+            root: testLibraryRoot ?? SNESLibraryJournalPolicy.ensureRoot())
+    }
+    private func takeDispatchLease() throws -> RestoreJournalStorage {
+        if let lease = transactionLease {
+            try SNESLibraryJournal.recheckFirmwareLease(lease, hwid: material.trial.expectedHWID)
+            transactionLease = nil
+            return lease
+        }
+        // Standalone callers still need the original full check.
+        return try SNESLibraryJournal.firmwareLease(hwid: material.trial.expectedHWID,
+            root: testLibraryRoot ?? SNESLibraryJournalPolicy.ensureRoot())
+    }
     private var closed = false, bootRequested = false, connectRequested = false, ready = false
     private var stageRequested = false, staged = false, verifyRequested = false, verified = false, writeRequested = false
     private var attachment: RecoveryProbeUSBDevice?
@@ -332,8 +355,7 @@ actor NativeSNESFirmwareIO: SNESFirmwareIO, SNESDataHashIO, SNESReviewedFirmware
         writeRequested = true
         try check()
         guard publicOperations==0, ready, staged, verified, !hashInProgress else { throw SNESRuntimeBinding.failure() }
-        let libraryRoot = try testLibraryRoot ?? SNESLibraryJournalPolicy.ensureRoot()
-        let libraryLease = try SNESLibraryJournal.firmwareLease(hwid: material.trial.expectedHWID, root: libraryRoot)
+        let libraryLease = try takeDispatchLease()
         defer { try? libraryLease.closeLease() }
         let sourceGuard=guardValue
         let gate=SNESFirmwareDispatchGate(validate:{try sourceGuard.validate()});pendingDispatch=gate
@@ -351,8 +373,7 @@ actor NativeSNESFirmwareIO: SNESFirmwareIO, SNESDataHashIO, SNESReviewedFirmware
               publicOperations == 0,ready,staged,verified,!hashInProgress else {throw SNESRuntimeBinding.failure()}
         try proof.requireConsumed(operation:material.id,review:guardValue.reviewSHA256,reservation:reservation)
         try permit.claim();writeRequested=true
-        let libraryRoot=try testLibraryRoot ?? SNESLibraryJournalPolicy.ensureRoot()
-        let libraryLease=try SNESLibraryJournal.firmwareLease(hwid:material.trial.expectedHWID,root:libraryRoot)
+        let libraryLease = try takeDispatchLease()
         defer {try? libraryLease.closeLease()}
         let sourceGuard=guardValue
         let gate=SNESFirmwareDispatchGate(validate:{try proof.validate();try sourceGuard.validate()})
@@ -380,6 +401,8 @@ actor NativeSNESFirmwareIO: SNESFirmwareIO, SNESDataHashIO, SNESReviewedFirmware
         pendingDispatch?.invalidate();reviewedPreflight?.invalidate()
         stateGeneration &+= 1; hashPartitionsVerified = false; hashHeaderVerified = false
         closed = true; ready = false; attachment = nil
+        try? transactionLease?.closeLease()
+        transactionLease = nil
         let target=base
         let task=Task.detached {await target.disconnect()}
         disconnectTask=task

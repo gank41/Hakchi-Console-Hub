@@ -13,13 +13,18 @@ struct SNESLibraryMaterial: Sendable {
     static func freeze(menu: SNESLibraryMenu, in parent: URL) throws -> Self {
         try freeze(menu: menu, in: parent, candidateOnly: false)
     }
+    /// An explicit review for the separate module-capable SNES startup.
+    static func freezeModule(menu: SNESLibraryMenu, in parent: URL) throws -> Self {
+        guard menu.description.version == 6 else { throw SNESLibraryMenu.failure() }
+        return try freeze(menu: menu, in: parent, candidateOnly: false, moduleSupport: true)
+    }
     /// Stores a mixed menu for Mac-side inspection only. It cannot be loaded
     /// by the transfer or restore paths, which use the native-only loader.
     static func freezeCompatibilityCandidate(menu: SNESLibraryMenu, in parent: URL) throws -> Self {
         try freeze(menu: menu, in: parent, candidateOnly: true)
     }
-    private static func freeze(menu: SNESLibraryMenu, in parent: URL, candidateOnly: Bool) throws -> Self {
-        guard candidateOnly ? [3,4].contains(menu.description.version) : [1, 2].contains(menu.description.version) else { throw SNESLibraryMenu.failure() }
+    private static func freeze(menu: SNESLibraryMenu, in parent: URL, candidateOnly: Bool, moduleSupport: Bool = false) throws -> Self {
+        guard candidateOnly ? [3,4,5,6].contains(menu.description.version) : moduleSupport ? menu.description.version == 6 : [1, 2].contains(menu.description.version) else { throw SNESLibraryMenu.failure() }
         try menu.validate()
         for source in menu.sources { try source.verify() }
         let container = try RestoreDirectory(parent), name = "SNES-Library-" + menu.id.uuidString
@@ -74,7 +79,7 @@ struct SNESLibraryMaterial: Sendable {
         let folder = try RestoreDirectory(directory), raw = try folder.read("manifest.json", maximum: 2 * 1024 * 1024)
         guard BackupManifest.digest(raw) == expectedReviewSHA256 else { throw RestoreDirectory.failure() }
         let plan = try JSONDecoder().decode(Plan.self, from: raw), m = plan.menu
-        guard try SNESLibraryMenu.encode(plan) == raw, plan.version == 1, (candidateOnly ? [3,4].contains(m.version) : [1,2].contains(m.version)),
+        guard try SNESLibraryMenu.encode(plan) == raw, plan.version == 1, (candidateOnly ? [3,4,5,6].contains(m.version) : [1,2,6].contains(m.version)),
               folder.url.lastPathComponent == "SNES-Library-" + m.id.uuidString,
               m.graph.screens.count <= 32, m.files.count <= 2048, m.objects.count <= 1024,
               plan.sources.count <= 768, SNESDataSnapshotChunk.isDigest(m.catalogSHA256),
@@ -86,8 +91,9 @@ struct SNESLibraryMaterial: Sendable {
         var names: Set<String> = ["manifest.json", "menu.json"], files: [String: Data] = [:], objects: [String: Data] = [:]
         var total = 0
         for record in m.objects {
-            try record.validate(allowCompatibility: candidateOnly)
-            let name = "object-" + record.name, data = try folder.read(name, maximum: 4 * 1024 * 1024 + (candidateOnly ? 512 : 96))
+            let compatibility = candidateOnly || m.version == 6
+            try record.validate(allowCompatibility: compatibility)
+            let name = "object-" + record.name, data = try folder.read(name, maximum: 4 * 1024 * 1024 + (compatibility ? 512 : 96))
             guard data.count == record.byteCount, BackupManifest.digest(data) == record.sha256 else { throw SNESLibraryMenu.failure() }
             total += data.count; guard total <= 128 * 1024 * 1024 else { throw SNESLibraryMenu.failure() }
             objects[record.name] = data; names.insert(name)

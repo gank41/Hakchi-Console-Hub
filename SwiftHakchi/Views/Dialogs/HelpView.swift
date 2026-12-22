@@ -109,6 +109,7 @@ struct HelpView: View {
                 "After restarting when asked, try an added game and an included game on your TV. When both work, follow the app's final step.",
             ])
             bodyText("Adding files to the Mac library does not immediately change your console. A game marked Needs Attention may not work with the console's built-in player.")
+            bodyText("Many US SNES games work with the console's built-in player, although some have problems. Games from other regions are experimental and may not start, play correctly or save progress. Support for more games is still being developed.")
             bodyText("While the app says Working, keep the console connected and follow the message on screen. If something stops unexpectedly, read the message before restarting or trying again.")
         }
     }
@@ -147,7 +148,7 @@ struct HelpView: View {
             bulletList([
                 ".nes and .fds \u{2014} NES game files. The tested older NES transfer currently uses .nes files.",
                 ".sfc, .smc and .sfrom \u{2014} SNES game files. Supported US SNES transfers check .sfc or .smc files.",
-                ".md, .bin and .gen \u{2014} Genesis / Mega Drive files. Console transfer is not available yet.",
+                ".md, .bin and .gen \u{2014} Genesis / Mega Drive files. Use Set Up Genesis for backups or Sync to USB Drive for a Mini with Hakchi.",
                 ".zip and .7z \u{2014} The app looks inside for supported games. Very large, encrypted or unsafe archives may need to be opened first.",
             ])
 

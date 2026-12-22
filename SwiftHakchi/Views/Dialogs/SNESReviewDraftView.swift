@@ -75,7 +75,7 @@ struct SNESReviewDraftView: View {
                             Text(savedProgress.detail)
                         }
                         if let savedInstallation {
-                            Button("Check Saved Menu or Folder Update…") { chooseSavedUpgrade(savedInstallation) }
+                            Button("Check Saved Menu, Folder or Player Update…") { chooseSavedUpgrade(savedInstallation) }
                                 .disabled(working || normalBootFailed || installationBusy)
                             if let savedUpgradeProgress {
                                 Label(savedUpgradeProgress.title, systemImage: savedUpgradeProgress.needsAttention ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
@@ -92,7 +92,7 @@ struct SNESReviewDraftView: View {
                                 case .gameFolders(let stage):
                                     if let next = SNESMenuPreparationView(app: appState, record: savedInstallation, busy: $installationBusy, onNormalBootProblem: markNormalBootProblem, stage: stage) { next }
                                 case .includedGames(let stage, let upgrade):
-                                    if let finish = SNESLibrarySetupCompletionView(app: appState, record: savedInstallation, stage: stage, upgrade: upgrade, busy: $installationBusy) { finish }
+                                    if let finish = SNESLibrarySetupCompletionView(app: appState, record: savedInstallation, stage: stage, upgrade: upgrade, busy: $installationBusy, onNormalBootProblem: markNormalBootProblem) { finish }
                                 case .verifyUpgrade(let stage, let upgrade):
                                     if let next = SNESMenuPreparationView(app: appState, record: savedInstallation, busy: $installationBusy, onNormalBootProblem: markNormalBootProblem, stage: stage, resuming: upgrade) { next }
                                 }

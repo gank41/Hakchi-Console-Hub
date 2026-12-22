@@ -93,7 +93,9 @@ final class RestoreDirectory {
     func read(_ name: String, maximum: Int = LegacyAndroidBootImage.maximumSize) throws -> Data {
         guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else { throw Self.failure() }
         try check()
-        let data = try RecoveryMaterialReader.readFile(directory: fd, name: name, maximumBytes: maximum)
+        let data: Data
+        do { data = try RecoveryMaterialReader.readFile(directory: fd, name: name, maximumBytes: maximum) }
+        catch let RecoveryImageError.invalid(reason) { throw RecoveryImageError.invalid("\(url.lastPathComponent)/\(reason)") }
         var info = stat()
         guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_nlink == 1,
               info.st_mode & S_IFMT == S_IFREG else { throw Self.failure() }

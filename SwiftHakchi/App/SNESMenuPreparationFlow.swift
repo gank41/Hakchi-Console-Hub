@@ -2,15 +2,18 @@ import Foundation
 import Combine
 
 struct SNESMenuSetupStageContext {
-    enum Stage { case menu, gameFolders }
+    enum Stage { case menu, gameFolders, compatibilityPlayer }
     let stage: Stage
     let parent: SNESFirmwareJournal.Prepared?
 
-    init(stage: Stage, parent: SNESFirmwareJournal.Prepared?) throws {
-        guard (stage == .menu && parent == nil) || (stage == .gameFolders && parent != nil) else {
+    let playerUpdateAvailable: Bool
+
+    init(stage: Stage, parent: SNESFirmwareJournal.Prepared?, playerUpdateAvailable: Bool = false) throws {
+        guard (stage == .menu && parent == nil) || (stage != .menu && parent != nil) else {
             throw SNESRuntimeBinding.failure()
         }
         self.stage = stage; self.parent = parent
+        self.playerUpdateAvailable = stage == .compatibilityPlayer && playerUpdateAvailable
     }
 
     func next(after update: SNESFirmwareJournal.Prepared) -> Self? {
@@ -26,21 +29,23 @@ enum SNESMenuSetupResumeTarget {
     case verifyUpgrade(SNESMenuSetupStageContext, SNESReviewedUpgradeRecord)
 
     static func resolve(_ record: SNESReviewedUpgradeRecord) throws -> Self {
+        let target: SNESMenuSetupStageContext.Stage = record.compatibilityPlayer ? .compatibilityPlayer : (record.parentMenu == nil ? .menu : .gameFolders)
+        if record.compatibilityPlayer && record.parentMenu == nil { throw SNESRuntimeBinding.failure() }
         if record.phase == .prepared || record.phase == .preflightVerified || record.phase == .readbackVerified || record.phase == .startupVerified {
-            let stage = try SNESMenuSetupStageContext(stage: record.parentMenu == nil ? .menu : .gameFolders, parent: record.parentMenu)
+            let stage = try SNESMenuSetupStageContext(stage: target, parent: record.parentMenu, playerUpdateAvailable: record.playerUpdateAvailable)
             return .verifyUpgrade(stage, record)
         }
         guard record.phase == .menuAccepted else { throw SNESRuntimeBinding.failure() }
         if let parent = record.parentMenu {
             guard parent.operation.standardizedFileURL != record.upgrade.operation.standardizedFileURL else { throw SNESRuntimeBinding.failure() }
-            return .includedGames(try .init(stage: .gameFolders, parent: parent), record.upgrade)
+            return .includedGames(try .init(stage: target, parent: parent, playerUpdateAvailable: record.playerUpdateAvailable), record.upgrade)
         }
         return .gameFolders(try .init(stage: .gameFolders, parent: record.upgrade))
     }
 }
 
 struct SNESMenuUpgradeOperations {
-    let prepare: (SNESReviewedConsoleCheck, SNESSetupRecordReceipt, SNESStartupPreflightReceipt, SNESSetupRecordReceipt, SNESSetupRecordReceipt) async throws -> SNESFirmwareJournal.Prepared
+    let prepare: (SNESReviewedConsoleCheck, SNESSetupRecordReceipt, SNESStartupPreflightReceipt, SNESSetupRecordReceipt, SNESSetupRecordReceipt, SNESDataSnapshotReceipt?) async throws -> SNESFirmwareJournal.Prepared
     let preflight: (SNESReviewedConsoleCheck, SNESFirmwareJournal.Prepared) async throws -> Void
     let install: (SNESReviewedConsoleCheck, SNESFirmwareJournal.Prepared) async throws -> Void
     let checkMenu: (SNESReviewedConsoleCheck, SNESFirmwareJournal.Prepared) async throws -> Void
@@ -166,7 +171,7 @@ struct SNESMenuFreshBackupOperations {
         guard phase == .trialComplete, let candidate, let preflight, preflight.backupMatches,
               let started, let played, let upgradeOperations else { return }
         phase = .upgradePreparing; error = nil
-        do { upgrade = try await upgradeOperations.prepare(check, candidate, preflight, started, played); phase = .upgradePrepared }
+        do { upgrade = try await upgradeOperations.prepare(check, candidate, preflight, started, played, nil); phase = .upgradePrepared }
         catch { self.error = error.localizedDescription; phase = .upgradeStopped }
     }
 
@@ -223,7 +228,7 @@ struct SNESMenuFreshBackupOperations {
 
     func startFreshBackup(ready: Bool) async {
         guard phase == .backupInstructions, ready, let freshBackupOperations else { return }
-        phase = .backingUp; error = nil
+        phase = .backingUp; error = nil; freshBackup = nil
         do { freshBackup = try await freshBackupOperations.backup(check) }
         catch { self.error = error.localizedDescription }
         phase = .backupReturnToNormal
@@ -235,10 +240,21 @@ struct SNESMenuFreshBackupOperations {
         phase = error == nil && freshBackup != nil ? .backupReady : .backupFailed
     }
 
+    func continueAfterReadOnlyCheck() {
+        guard error == nil else { return }
+        if phase == .upgradePreflightReturn, upgrade != nil { phase = .upgradeReady }
+        if phase == .backupReturnToNormal, freshBackup != nil { phase = .backupReady }
+    }
+
     func rebuildWithFreshBackup() async {
         guard phase == .backupReady, let freshBackup, let freshBackupOperations else { return }
         phase = .backupPreparing; error = nil
         do {
+            if let candidate, let preflight, preflight.backupMatches, let started, let played, let upgradeOperations {
+                upgrade = try await upgradeOperations.prepare(check, candidate, preflight, started, played, freshBackup)
+                phase = .upgradePrepared
+                return
+            }
             let receipt = try await freshBackupOperations.rebuild(check, freshBackup)
             guard receipt.kind == .candidate else { throw SNESRuntimeBinding.failure() }
             candidate = receipt; preflight = nil; started = nil; played = nil; upgrade = nil; phase = .prepared

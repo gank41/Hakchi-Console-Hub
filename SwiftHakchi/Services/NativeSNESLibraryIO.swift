@@ -10,6 +10,9 @@ protocol SNESLibraryConnectionIO: Sendable {
     func compatibilityPreflight(context: SNESLibraryContext, request: SNESCompatibilityLaunchRequest, helperSHA256: String) async throws -> Data
     func compatibilityManagerInventory(context: SNESLibraryContext, game: Game, source: SNESLibraryROMSource, helperSHA256: String) async throws -> SNESCompatibilityManagerInventory.Observation
     func compatibilityRecovery(context: SNESLibraryContext, request: SNESCompatibilityLaunchRequest, helperSHA256: String) async throws -> Data
+    func directPending(context: SNESLibraryContext, request: SNESCompatibilityLaunchRequest, workspace: String, helperSHA256: String) async throws -> Data
+    func directPendingList(context: SNESLibraryContext, request: SNESCompatibilityLaunchRequest, helperSHA256: String) async throws -> Data
+    func prepareDirectRecovery(context: SNESLibraryContext, before: SNESLibraryInventory) async throws
     func compatibilityRecoveryCurrent(context: SNESLibraryContext, request: SNESCompatibilityLaunchRequest, helperSHA256: String, region: SNESRecoveryRegion) async throws -> Data
     func compatibilityRetainedState(context: SNESLibraryContext, request: SNESCompatibilityLaunchRequest, helperSHA256: String, paired: Bool) async throws -> Data
     func compatibilityRetainedImage(context: SNESLibraryContext, request: SNESCompatibilityLaunchRequest, helperSHA256: String, paired: Bool) async throws -> Data
@@ -45,6 +48,9 @@ protocol SNESLibraryConnectionIO: Sendable {
     func disconnect() async
 }
 extension SNESLibraryConnectionIO {
+    func prepareDirectRecovery(context: SNESLibraryContext, before: SNESLibraryInventory) async throws { throw SNESCompatibilitySupportFrame.failure() }
+    func directPendingList(context: SNESLibraryContext, request: SNESCompatibilityLaunchRequest, helperSHA256: String) async throws -> Data { throw SNESCompatibilitySupportFrame.failure() }
+    func directPending(context: SNESLibraryContext, request: SNESCompatibilityLaunchRequest, workspace: String, helperSHA256: String) async throws -> Data { throw SNESCompatibilitySupportFrame.failure() }
     func includedGameChunk(context: SNESLibraryContext, entry: SNESOriginalGamesFrame.Entry, offset: Int, challenge: UUID) async throws -> Data { throw SNESOriginalGamesFrame.failure() }
     func inspectReplacementSaveStage(context: SNESLibraryContext, request: SNESReplacementSaveStageInspection.Request) async throws -> SNESReplacementSaveStageInspectionReceipt.Outcome { throw SNESLibraryInventory.failure() }
     func stageReplacementSave(context: SNESLibraryContext, request: SNESReplacementSaveStageCommands.Request, before: SNESLibraryInventory, permit: SNESReplacementSaveJournal.StagePermit) async throws -> SNESReplacementSaveStageReceipt { throw SNESLibraryInventory.failure() }
@@ -531,9 +537,9 @@ actor SNESLibraryConnectionSession: SNESLibraryCopyDevice, SNESLibrarySelectionD
             let before = try await observeLocked(value, token: token)
             try validate(); try await checkAttachment(token)
             guard before.inventory.stateSHA256 == plan.before.stateSHA256, before.inventory.contextSHA256 == plan.before.contextSHA256 else { throw SNESLibraryInventory.failure() }
-            let capacity = try SNESLibraryCapacity.project(menu: plan.material.menu, inventory: before.capacity, expectedContext: value.sha256)
+            let capacity = try SNESLibraryCapacity.projectReviewed(menu: plan.material.menu, inventory: before.capacity, expectedContext: value.sha256, deviceVersion: plan.requiredUSBVersion)
             guard capacity.canFit else { throw SNESLibraryInventory.failure() }
-            let request = try SNESLibraryCopyCommands.prepare(menu: plan.material.menu, before: before.inventory,
+            let request = try SNESLibraryCopyCommands.prepareReviewed(menu: plan.material.menu, before: before.inventory,
                 runtimeSHA256: value.installation.expected.runtimeSHA256, challenge: permit.challenge)
             try validate(); try await checkAttachment(token)
             let raw = try await io.copyLibrary(context: value, plan: plan, permit: permit, before: before.inventory)
@@ -738,8 +744,62 @@ actor SNESLibraryConnectionSession: SNESLibraryCopyDevice, SNESLibrarySelectionD
             throw error
         }
     }
-    /// Read-only correlation with a checked attachment. It does not prove
-    /// console identity, stopped writers, or authorize any restoration.
+    /// One checked connection covers both the inventory and any record it selects.
+    /// Deliver the helper once per operation, including when a record needs a second read.
+    private func withDirectRecoveryReader<Result: Sendable>(
+        request: SNESCompatibilityLaunchRequest, helperSHA256: String, workspace: String? = nil,
+        inspect: (SNESLibraryContext, Int) async throws -> Result
+    ) async throws -> Result {
+        guard let value = context, connected, !closed else { throw LegacyInspectionError.disconnected }
+        guard !busy, !backingUp else { throw LegacyInspectionError.busy }
+        busy = true; defer { busy = false }; let token = generation
+        do {
+            if let workspace {
+                _ = try SNESDirectPendingCommand.prepare(request: request, workspace: workspace, helperSHA256: helperSHA256)
+            } else {
+                _ = try SNESDirectPendingCommand.prepareList(request: request, helperSHA256: helperSHA256)
+            }
+            let current = try await observeLocked(value, token: token)
+            try await io.prepareDirectRecovery(context: value, before: current.inventory)
+            try await supportCurrent(value, token: token)
+            return try await inspect(value, token)
+        } catch {
+            context = nil; connected = false
+            if !closed { closed = true; generation += 1; await io.disconnect() }
+            throw error
+        }
+    }
+    private func readDirectInventory(_ request: SNESCompatibilityLaunchRequest, _ digest: String,
+                                     _ value: SNESLibraryContext, _ token: Int) async throws -> SNESDirectPendingInventory {
+        try await SNESDirectPendingInventory.capture(matching: request,
+            validate: { try await self.supportCurrent(value, token: token) },
+            read: { try await self.io.directPendingList(context: value, request: request, helperSHA256: digest) })
+    }
+    private func readDirectRecord(_ request: SNESCompatibilityLaunchRequest, _ digest: String, workspace: String,
+                                  _ value: SNESLibraryContext, _ token: Int) async throws -> SNESDirectPendingSession {
+        try await SNESDirectPendingSession.capture(workspace: workspace, matching: request,
+            validate: { try await self.supportCurrent(value, token: token) },
+            read: { try await self.io.directPending(context: value, request: request, workspace: workspace, helperSHA256: digest) })
+    }
+    func captureDirectPendingInventory(request: SNESCompatibilityLaunchRequest, helperSHA256: String) async throws -> SNESDirectPendingInventory {
+        try await withDirectRecoveryReader(request: request, helperSHA256: helperSHA256) { value, token in
+            try await readDirectInventory(request, helperSHA256, value, token)
+        }
+    }
+    func captureDirectPending(request: SNESCompatibilityLaunchRequest, workspace: String, helperSHA256: String) async throws -> SNESDirectPendingSession {
+        try await withDirectRecoveryReader(request: request, helperSHA256: helperSHA256, workspace: workspace) { value, token in
+            try await readDirectRecord(request, helperSHA256, workspace: workspace, value, token)
+        }
+    }
+    func directSaveReport(for game: String, request: SNESCompatibilityLaunchRequest) async throws -> String {
+        let digest = SNESDirectRecoveryHelper.sha256
+        return try await withDirectRecoveryReader(request: request, helperSHA256: digest) { value, token in
+            let inventory = try await readDirectInventory(request, digest, value, token)
+            return try await inventory.report(for: game, playerVersion: value.attachment.deviceVersion) { workspace in
+                _ = try await self.readDirectRecord(request, digest, workspace: workspace, value, token)
+            }
+        }
+    }
     func captureCompatibilityRecovery(request: SNESCompatibilityLaunchRequest, helperSHA256: String,
                                       directory: URL, backup: SNESLibraryBackup) async throws -> SNESRecoveryConsoleObservation {
         guard let value = context, connected, !closed else { throw LegacyInspectionError.disconnected }
@@ -1241,6 +1301,29 @@ actor NativeSNESLibraryIO: SNESLibraryConnectionIO {
         guard try RecoveryProbeUSBRegistry.inventory() == [context.attachment] else { throw SNESCompatibilitySupportFrame.failure() }
         return try checkedResult(result, maximum: 24576)
     }
+    func directPending(context: SNESLibraryContext, request: SNESCompatibilityLaunchRequest, workspace: String, helperSHA256: String) async throws -> Data {
+        try context.requireCurrent(attachment: context.attachment, sessionID: context.sessionID)
+        guard try RecoveryProbeUSBRegistry.inventory() == [context.attachment] else { throw SNESCompatibilitySupportFrame.failure() }
+        let result = try await client.readSNESDirectPending(context, request: request, workspace: workspace, helperSHA256: helperSHA256)
+        try context.requireCurrent(attachment: context.attachment, sessionID: context.sessionID)
+        guard try RecoveryProbeUSBRegistry.inventory() == [context.attachment] else { throw SNESCompatibilitySupportFrame.failure() }
+        return try checkedResult(result, maximum: 163)
+    }
+    func directPendingList(context: SNESLibraryContext, request: SNESCompatibilityLaunchRequest, helperSHA256: String) async throws -> Data {
+        try context.requireCurrent(attachment: context.attachment, sessionID: context.sessionID)
+        guard try RecoveryProbeUSBRegistry.inventory() == [context.attachment] else { throw SNESCompatibilitySupportFrame.failure() }
+        let result = try await client.readSNESDirectPendingList(context, request: request, helperSHA256: helperSHA256)
+        try context.requireCurrent(attachment: context.attachment, sessionID: context.sessionID)
+        guard try RecoveryProbeUSBRegistry.inventory() == [context.attachment] else { throw SNESCompatibilitySupportFrame.failure() }
+        return try checkedResult(result, maximum: SNESDirectPendingInventory.maximumBytes)
+    }
+    func prepareDirectRecovery(context: SNESLibraryContext, before: SNESLibraryInventory) async throws {
+        try context.requireCurrent(attachment: context.attachment, sessionID: context.sessionID)
+        guard try RecoveryProbeUSBRegistry.inventory() == [context.attachment] else { throw SNESCompatibilitySupportFrame.failure() }
+        try await client.deliverSNESDirectRecovery(context, before: before)
+        try context.requireCurrent(attachment: context.attachment, sessionID: context.sessionID)
+        guard try RecoveryProbeUSBRegistry.inventory() == [context.attachment] else { throw SNESCompatibilitySupportFrame.failure() }
+    }
     func compatibilityRecoveryCurrent(context: SNESLibraryContext, request: SNESCompatibilityLaunchRequest, helperSHA256: String, region: SNESRecoveryRegion) async throws -> Data {
         try context.requireCurrent(attachment: context.attachment, sessionID: context.sessionID)
         guard try RecoveryProbeUSBRegistry.inventory() == [context.attachment] else { throw SNESCompatibilitySupportFrame.failure() }
@@ -1439,7 +1522,7 @@ actor NativeSNESLibraryIO: SNESLibraryConnectionIO {
         let spaceID = UUID(), spaceRaw = try await librarySpace(context: context, selection: fresh.selection, challenge: spaceID)
         try plan.requireOwner(context); try permit.require(plan)
         let space = try SNESLibrarySpace(spaceRaw, challenge: spaceID, contextSHA256: context.sha256, hwid: fresh.hwid)
-        let projection = try SNESLibraryCapacity.project(menu: plan.material.menu, inventory: space.capacity(for: fresh), expectedContext: context.sha256)
+        let projection = try SNESLibraryCapacity.projectReviewed(menu: plan.material.menu, inventory: space.capacity(for: fresh), expectedContext: context.sha256, deviceVersion: plan.requiredUSBVersion)
         guard projection.canFit, try RecoveryProbeUSBRegistry.inventory() == [context.attachment] else { throw SNESLibraryInventory.failure() }
         let result = try await client.copySNESLibrary(context, plan: plan, permit: permit, before: fresh)
         try plan.requireOwner(context); try permit.require(plan)

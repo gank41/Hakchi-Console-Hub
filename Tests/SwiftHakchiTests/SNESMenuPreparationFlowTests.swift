@@ -130,7 +130,8 @@ import Testing
         let played = SNESSetupRecordReceipt(kind: .trialPlayed, directory: URL(fileURLWithPath: "/tmp/played"), manifestSHA256: String(repeating: "f", count: 64))
         let upgrade = SNESFirmwareJournal.Prepared(operation: URL(fileURLWithPath: "/tmp/upgrade"), reviewSHA256: String(repeating: "a", count: 64))
         var preparations = 0, checks = 0, writes = 0, gameChecks = 0, accepts = 0
-        let ops = SNESMenuUpgradeOperations(prepare: { _, c, p, s, t in
+        let ops = SNESMenuUpgradeOperations(prepare: { _, c, p, s, t, backup in
+            #expect(backup == nil)
             preparations += 1; #expect(c.directory == candidate.directory && p.backupMatches && s.kind == .trialStarted && t.kind == .trialPlayed); return upgrade
         }, preflight: { _, _ in checks += 1 }, install: { _, _ in writes += 1 },
             checkMenu: { _, _ in gameChecks += 1 }, accept: { _, _ in accepts += 1 })
@@ -159,7 +160,7 @@ import Testing
         let played = SNESSetupRecordReceipt(kind: .trialPlayed, directory: URL(fileURLWithPath: "/tmp/played"), manifestSHA256: String(repeating: "f", count: 64))
         let upgrade = SNESFirmwareJournal.Prepared(operation: URL(fileURLWithPath: "/tmp/upgrade"), reviewSHA256: String(repeating: "a", count: 64))
         var writes = 0
-        let ops = SNESMenuUpgradeOperations(prepare: { _, _, _, _, _ in upgrade }, preflight: { _, _ in },
+        let ops = SNESMenuUpgradeOperations(prepare: { _, _, _, _, _, _ in upgrade }, preflight: { _, _ in },
             install: { _, _ in writes += 1; throw SNESFirmwareTransactionError.uncertain }, checkMenu: { _, _ in }, accept: { _, _ in })
         let flow = try SNESMenuPreparationFlow(record: record(.menuAccepted), prepare: { _ in candidate }, check: { _, _ in preflight },
             trial: { _, _, _, prior in prior == nil ? started : played }, upgrade: ops)
@@ -196,7 +197,13 @@ import Testing
         let played = SNESSetupRecordReceipt(kind: .trialPlayed, directory: URL(fileURLWithPath: "/tmp/played"), manifestSHA256: String(repeating: "f", count: 64))
         let upgrade = SNESFirmwareJournal.Prepared(operation: URL(fileURLWithPath: "/tmp/upgrade"), reviewSHA256: String(repeating: "a", count: 64))
         let backup = SNESDataSnapshotReceipt(directory: URL(fileURLWithPath: "/tmp/fresh"), manifestSHA256: String(repeating: "b", count: 64))
-        let ops = SNESMenuUpgradeOperations(prepare: { _, _, _, _, _ in upgrade }, preflight: { _, _ in },
+        var reviewedBackups: [SNESDataSnapshotReceipt?] = []
+        let ops = SNESMenuUpgradeOperations(prepare: { _, picked, checked, initial, final, saved in
+            #expect(picked.directory == candidate.directory && checked.backupMatches)
+            #expect(initial.directory == started.directory && final.directory == played.directory)
+            reviewedBackups.append(saved)
+            return upgrade
+        }, preflight: { _, _ in },
             install: { _, _ in throw RecoveryProbeError.refused("Stopped before writing") }, checkMenu: { _, _ in }, accept: { _, _ in })
         let fresh = SNESMenuFreshBackupOperations(backup: { _ in backup }, rebuild: { _, _ in candidate })
         let flow = try SNESMenuPreparationFlow(record: record(.menuAccepted), prepare: { _ in candidate }, check: { _, _ in preflight },
@@ -208,6 +215,13 @@ import Testing
         #expect(flow.phase == .upgradeWriteReturnToNormal)
         flow.confirmStoppedWriteNormalMenu(visible: true); flow.reviewFreshBackup()
         #expect(flow.phase == .backupInstructions)
+        await flow.startFreshBackup(ready: true)
+        flow.continueAfterReadOnlyCheck()
+        await flow.rebuildWithFreshBackup()
+        #expect(flow.phase == .upgradePrepared && reviewedBackups == [nil, backup])
+        await flow.runUpgradePreflight(ready: true)
+        flow.continueAfterReadOnlyCheck()
+        #expect(flow.phase == .upgradeReady && flow.played?.directory == played.directory)
     }
 
     @Test func failedFreshBackupCannotPrepareAnUpdate() async throws {
@@ -234,6 +248,46 @@ import Testing
         #expect(folders.next(after: update).map { _ in true } == nil)
     }
 
+    @Test func onlyAnOlderAcceptedPlayerOffersThePlayerUpdate() throws {
+        let folders = SNESFirmwareJournal.Prepared(operation: URL(fileURLWithPath: "/tmp/folders"), reviewSHA256: String(repeating: "a", count: 64))
+        let player = SNESFirmwareJournal.Prepared(operation: URL(fileURLWithPath: "/tmp/player"), reviewSHA256: String(repeating: "b", count: 64))
+        for older in [true, false] {
+            let record = SNESReviewedUpgradeRecord(upgrade: player, parentMenu: folders, phase: .menuAccepted,
+                                                   compatibilityPlayer: true, playerUpdateAvailable: older)
+            guard case let .includedGames(stage, installed) = try SNESMenuSetupResumeTarget.resolve(record) else {
+                Issue.record("Expected the accepted player setup")
+                return
+            }
+            #expect(stage.stage == .compatibilityPlayer && stage.playerUpdateAvailable == older)
+            #expect(installed.operation == player.operation)
+        }
+    }
+
+    @Test func optionalPlayerRequiresAnAcceptedFolderParentAndResumesAtThePlayerStep() throws {
+        try SNESFirmwareMaterial.requireInstallableRecipe(17, parentRecipe: 10)
+        for parent in [10, 17] {
+            try SNESFirmwareMaterial.requireInstallableRecipe(18, parentRecipe: parent)
+            #expect(SNESStartupAdapterCandidate.allowsLibraryUpgrade(from: parent, to: 18))
+        }
+        for parent in [nil, 4, 15, 16, 18, 19] as [Int?] {
+            #expect(throws: (any Error).self) { try SNESFirmwareMaterial.requireInstallableRecipe(18, parentRecipe: parent) }
+        }
+        for parent in [nil, 4, 15, 16, 17] as [Int?] {
+            #expect(throws: (any Error).self) { try SNESFirmwareMaterial.requireInstallableRecipe(17, parentRecipe: parent) }
+        }
+        let folder = SNESFirmwareJournal.Prepared(operation: URL(fileURLWithPath: "/tmp/folder-update"), reviewSHA256: String(repeating: "a", count: 64))
+        let player = SNESFirmwareJournal.Prepared(operation: URL(fileURLWithPath: "/tmp/player-update"), reviewSHA256: String(repeating: "b", count: 64))
+        for phase: SNESFirmwareJournal.Phase in [.prepared, .menuAccepted] {
+            let record = SNESReviewedUpgradeRecord(upgrade: player, parentMenu: folder, phase: phase, compatibilityPlayer: true)
+            switch try SNESMenuSetupResumeTarget.resolve(record) {
+            case .includedGames(let stage, _), .verifyUpgrade(let stage, _):
+                #expect(stage.stage == .compatibilityPlayer && stage.parent?.operation == folder.operation)
+            default: Issue.record("Unexpected setup stage")
+            }
+            #expect(throws: (any Error).self) { try SNESMenuSetupResumeTarget.resolve(.init(upgrade: player, parentMenu: nil, phase: phase, compatibilityPlayer: true)) }
+        }
+    }
+
     @Test func savedUpgradeCanResumeOnlyAfterItsGameCheckWasAccepted() throws {
         let menu = SNESFirmwareJournal.Prepared(operation: URL(fileURLWithPath: "/tmp/menu-update"), reviewSHA256: String(repeating: "a", count: 64))
         let folder = SNESFirmwareJournal.Prepared(operation: URL(fileURLWithPath: "/tmp/folder-update"), reviewSHA256: String(repeating: "b", count: 64))
@@ -257,7 +311,7 @@ import Testing
         let upgrade = SNESFirmwareJournal.Prepared(operation: URL(fileURLWithPath: "/tmp/upgrade"), reviewSHA256: String(repeating: "a", count: 64))
         let reopened = SNESReviewedUpgradeRecord(upgrade: upgrade, parentMenu: nil, phase: .startupVerified)
         var writes = 0, checks = 0, accepts = 0
-        let ops = SNESMenuUpgradeOperations(prepare: { _, _, _, _, _ in upgrade }, preflight: { _, _ in },
+        let ops = SNESMenuUpgradeOperations(prepare: { _, _, _, _, _, _ in upgrade }, preflight: { _, _ in },
             install: { _, _ in writes += 1 }, checkMenu: { _, _ in checks += 1 }, accept: { _, _ in accepts += 1 })
         let flow = try SNESMenuPreparationFlow(record: record(.menuAccepted), prepare: { _ in throw RecoveryProbeError.refused("not used") },
             upgrade: ops, resuming: reopened)
@@ -273,7 +327,7 @@ import Testing
         let upgrade = SNESFirmwareJournal.Prepared(operation: URL(fileURLWithPath: "/tmp/upgrade"), reviewSHA256: String(repeating: "a", count: 64))
         let reopened = SNESReviewedUpgradeRecord(upgrade: upgrade, parentMenu: nil, phase: .preflightVerified)
         var writes = 0
-        let ops = SNESMenuUpgradeOperations(prepare: { _, _, _, _, _ in upgrade }, preflight: { _, _ in },
+        let ops = SNESMenuUpgradeOperations(prepare: { _, _, _, _, _, _ in upgrade }, preflight: { _, _ in },
             install: { _, _ in writes += 1 }, checkMenu: { _, _ in }, accept: { _, _ in })
         let flow = try SNESMenuPreparationFlow(record: record(.menuAccepted), prepare: { _ in throw RecoveryProbeError.refused("not used") }, upgrade: ops, resuming: reopened)
         #expect(flow.phase == .upgradePreflightReturn)
@@ -296,7 +350,7 @@ import Testing
         let upgrade = SNESFirmwareJournal.Prepared(operation: URL(fileURLWithPath: "/tmp/upgrade"), reviewSHA256: String(repeating: "a", count: 64))
         let reopened = SNESReviewedUpgradeRecord(upgrade: upgrade, parentMenu: nil, phase: .prepared)
         var checks = 0, writes = 0
-        let ops = SNESMenuUpgradeOperations(prepare: { _, _, _, _, _ in upgrade }, preflight: { _, _ in checks += 1 },
+        let ops = SNESMenuUpgradeOperations(prepare: { _, _, _, _, _, _ in upgrade }, preflight: { _, _ in checks += 1 },
             install: { _, _ in writes += 1 }, checkMenu: { _, _ in }, accept: { _, _ in })
         let flow = try SNESMenuPreparationFlow(record: record(.menuAccepted), prepare: { _ in throw RecoveryProbeError.refused("not used") }, upgrade: ops, resuming: reopened)
         #expect(flow.phase == .upgradePrepared)

@@ -85,8 +85,9 @@ final class AppState: ObservableObject {
     }
 
     /// Opening a review grants no console mutation permission. The chosen workflow verifies its own live context.
+    var canRequestSync: Bool { isGenesisLibrary ? canReviewGenesis : canReviewLibrarySync }
     var canReviewLibrarySync: Bool {
-        guard deviceManager.isConnected, !taskRunner.isRunning, !isPreparingSync, !gameManager.isLoading else { return false }
+        guard !isGenesisLibrary, deviceManager.isConnected, !taskRunner.isRunning, !isPreparingSync, !gameManager.isLoading else { return false }
         switch deviceManager.consoleType {
         case .nes: return deviceManager.legacyReport != nil && deviceManager.legacyClient != nil
         case .snesUsa: return deviceManager.nativeSNESContext != nil && deviceManager.nativeSNES != nil
@@ -94,6 +95,7 @@ final class AppState: ObservableObject {
         }
     }
     func reviewLibrarySync() {
+        if isGenesisLibrary { reviewGenesis(sync: true); return }
         guard canReviewLibrarySync else { return }
         isPreparingSync = true
         if deviceManager.consoleType == .snesUsa { snesLibraryOriginalsOnly = false; showSNESLibrarySync = true }
@@ -382,6 +384,38 @@ final class AppState: ObservableObject {
             statusMessage = "Imported library removed. The recoverable copy is in Removed Libraries on this Mac."
             NSWorkspace.shared.activateFileViewerSelecting([directory])
         } catch { reportOperationError(error.localizedDescription) }
+    }
+
+    @Published var showGenesisSetup = false
+    private(set) var genesisSyncRequested = false
+    private var genesisReaderRunning = false
+    var isGenesisLibrary: Bool { connectionConfig.lastConsoleType == .megaDrive }
+    var canReviewGenesis: Bool {
+        isGenesisLibrary && !taskRunner.isRunning && !isPreparingSync && !gameManager.isLoading
+    }
+    func reviewGenesis(sync: Bool = false) {
+        guard canReviewGenesis else { return }
+        genesisSyncRequested = sync
+        isPreparingSync = true
+        showGenesisSetup = true
+    }
+    func backUpGenesis(progress: @escaping @Sendable (String) async -> Void) async throws -> URL {
+        guard showGenesisSetup, isGenesisLibrary, isPreparingSync, !genesisReaderRunning,
+              !taskRunner.isRunning, !deviceManager.isConnected, !deviceManager.isConnecting else {
+            throw RecoveryProbeError.refused("Disconnect other consoles and follow the Sega setup steps first.")
+        }
+        genesisReaderRunning = true
+        defer { genesisReaderRunning = false }
+        try await checkRecoveryHost()
+        try connectionConfig.workspace.requireActiveBackupsAvailable()
+        let root = connectionConfig.workspace.backups
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try GenesisFiles.requireFolder(root)
+        await deviceManager.pauseForRecovery()
+        defer { deviceManager.waitForNormalBootAfterRecovery() }
+        await progress("Checking the temporary reader")
+        let inputs = try await payloads.pinnedRecoveryInputs()
+        return try await GenesisBackup.capture(inputs: inputs, root: root, progress: progress)
     }
 
     func reviewSNESBackup() {
@@ -1281,7 +1315,7 @@ final class AppState: ObservableObject {
 
     /// Prepare the game-folder startup after the installed menu was confirmed.
     func prepareSNESLibraryStartup(after check: SNESReviewedConsoleCheck, menu: SNESFirmwareJournal.Prepared,
-                                   currentData: SNESDataSnapshotReceipt? = nil, confirmed: Bool) async throws -> SNESSetupRecordReceipt {
+                                   currentData: SNESDataSnapshotReceipt? = nil, compatibilityPlayer: Bool = false, confirmed: Bool) async throws -> SNESSetupRecordReceipt {
         guard confirmed, isPreparingSync, connectionConfig.lastConsoleType == .snesUsa, !taskRunner.isRunning, !snesTrialInProgress else {
             throw RecoveryProbeError.refused("Confirm the SNES menu and a built-in game work before preparing its game folders.")
         }
@@ -1294,9 +1328,16 @@ final class AppState: ObservableObject {
             let parent: SNESMenuStartupParent
             do {
                 let material = try await journal.verifiedMaterial()
-                try Self.requireSNESMenuUpgradeMaterial(material, after: check)
                 guard try await journal.phase() == .menuAccepted else { throw SNESRuntimeBinding.failure() }
-                try selected.revalidate(); parent = try await journal.libraryStartupParent(currentData: currentData); try await journal.close()
+                try selected.revalidate()
+                if compatibilityPlayer {
+                    try Self.requireSNESPlayerParent(material, after: check)
+                    parent = try await journal.directModuleStartupParent(currentData: currentData)
+                } else {
+                    try Self.requireSNESMenuUpgradeMaterial(material, after: check)
+                    parent = try await journal.libraryStartupParent(currentData: currentData)
+                }
+                try await journal.close()
             } catch { try? await journal.close(); throw error }
             try selected.revalidate(); try parent.validate()
             let store = try RecoveryBootSnapshotStore(root: backupRoot); try await store.checkWritableDestination()
@@ -1382,7 +1423,7 @@ final class AppState: ObservableObject {
     /// Prepare a menu upgrade on the Mac after the temporary test was confirmed.
     func prepareSNESMenuUpgrade(after check: SNESReviewedConsoleCheck, menu: SNESFirmwareJournal.Prepared? = nil, candidate: SNESSetupRecordReceipt,
                                 preflight: SNESStartupPreflightReceipt, started: SNESSetupRecordReceipt,
-                                played: SNESSetupRecordReceipt, confirmed: Bool) async throws -> SNESFirmwareJournal.Prepared {
+                                played: SNESSetupRecordReceipt, postTrialBackup: SNESDataSnapshotReceipt? = nil, confirmed: Bool) async throws -> SNESFirmwareJournal.Prepared {
         guard confirmed, isPreparingSync, connectionConfig.lastConsoleType == .snesUsa, !taskRunner.isRunning, !snesTrialInProgress else {
             throw RecoveryProbeError.refused("Confirm the temporary menu and game work before preparing the update.")
         }
@@ -1402,7 +1443,7 @@ final class AppState: ObservableObject {
                 expectedStartedSHA256: started.manifestSHA256, expectedPlayedSHA256: played.manifestSHA256)
             let original = parent.installed.paths
             let paths = SNESFirmwarePaths(candidate: candidate.directory.path, preflight: preflight.record.directory.path,
-                started: started.directory.path, played: played.directory.path, original: original.original, reader: original.reader, writer: original.writer)
+                started: started.directory.path, played: played.directory.path, original: original.original, reader: original.reader, writer: original.writer, postTrialBackup: postTrialBackup)
             let material = try SNESFirmwareMaterial.upgrade(parent: parent, paths: paths, recovery: inputs)
             try SNESColdBootPolicy.require(boot1: material.source.boot1, image: material.trial.image)
             let checked = try SNESFirmwareGuard.prepare(material)
@@ -1434,7 +1475,7 @@ final class AppState: ObservableObject {
                 let inferred = try Self.resolveSNESUpgradeParent(parentRecord, after: check, supplied: menu, root: root)
                 try Self.requireSNESMenuUpgradeMaterial(material, after: check, menu: inferred)
                 try selected.revalidate(); try await journal.close()
-                return SNESReviewedUpgradeRecord(upgrade: .init(operation: operation, reviewSHA256: digest), parentMenu: inferred, phase: phase)
+                return SNESReviewedUpgradeRecord(upgrade: .init(operation: operation, reviewSHA256: digest), parentMenu: inferred, phase: phase, compatibilityPlayer: [17,18].contains(material.trial.candidate.libraryRecipeVersion), playerUpdateAvailable: material.trial.candidate.libraryRecipeVersion == 17)
             } catch { try? await journal.close(); throw error }
         }
     }
@@ -1460,7 +1501,7 @@ final class AppState: ObservableObject {
                 try Self.requireSNESMenuUpgradeMaterial(material, after: check, menu: menu)
                 guard try await journal.phase() == (mode == .preflight ? .prepared : .preflightVerified) else { throw SNESRuntimeBinding.failure() }
                 try selected.revalidate()
-                let checked = try SNESFirmwareGuard.prepare(material)
+                let checked = try SNESFirmwareGuard.prepare(material, applyingUpgrade: true)
                 return (journal, checked, try makeIO(material, checked))
             } catch { try? await journal.close(); throw error }
         }
@@ -1579,7 +1620,10 @@ final class AppState: ObservableObject {
             let material = try await journal.verifiedMaterial()
             guard try await journal.phase() == .menuAccepted else { throw SNESRuntimeBinding.failure() }
             let currentData = SNESDataSnapshotReceipt(directory: candidate.backup.directory, manifestSHA256: candidate.backup.manifestSHA256)
-            if menu != nil {
+            if menu != nil, [17,18].contains(candidate.libraryRecipeVersion) {
+                try requireSNESPlayerParent(material, after: check)
+                parent = try await journal.directModuleStartupParent(targetRecipe: candidate.libraryRecipeVersion, currentData: currentData)
+            } else if menu != nil {
                 try requireSNESMenuUpgradeMaterial(material, after: check)
                 parent = try await journal.libraryStartupParent(currentData: currentData)
             } else {
@@ -1592,9 +1636,21 @@ final class AppState: ObservableObject {
         try parent.require(candidate); try selected.revalidate(); return (selected, parent)
     }
 
+    nonisolated private static func requireSNESPlayerParent(_ material: SNESFirmwareMaterial, after check: SNESReviewedConsoleCheck) throws {
+        guard [10,17].contains(material.trial.candidate.libraryRecipeVersion), let menu = material.trial.evidence.parent else { throw SNESRuntimeBinding.failure() }
+        try requireSNESMenuUpgradeMaterial(material, after: check, menu: .init(operation: menu.directory, reviewSHA256: menu.record.reviewSHA256))
+    }
+
     nonisolated private static func requireSNESMenuUpgradeMaterial(_ material: SNESFirmwareMaterial, after check: SNESReviewedConsoleCheck,
                                                                    menu: SNESFirmwareJournal.Prepared? = nil) throws {
         guard material.direction == .install, let parent = material.trial.evidence.parent else { throw SNESRuntimeBinding.failure() }
+        if [17,18].contains(material.trial.candidate.libraryRecipeVersion) {
+            try SNESFirmwareMaterial.requireInstallableRecipe(material.trial.candidate.libraryRecipeVersion, parentRecipe: parent.installed.trial.candidate.libraryRecipeVersion)
+            guard let menu, menu.operation.path == parent.directory.path, menu.reviewSHA256 == parent.record.reviewSHA256 else { throw SNESRuntimeBinding.failure() }
+            try requireSNESPlayerParent(parent.installed, after: check)
+            try parent.require(material.trial.candidate)
+            return
+        }
         let initial: SNESMenuStartupParent
         if let menu {
             guard parent.directory.path == menu.operation.path, parent.record.reviewSHA256 == menu.reviewSHA256,
@@ -2067,6 +2123,8 @@ final class AppState: ObservableObject {
     }
 
     func syncGames() async {
+        if isGenesisLibrary { reviewGenesis(sync: true); return }
+        guard deviceManager.consoleType != .megaDrive else { return }
         if deviceManager.legacyReport != nil || deviceManager.nativeSNESContext != nil { reviewLibrarySync(); return }
         guard !taskRunner.isRunning, !isPreparingSync, let shell = deviceManager.sshService else { return }
         guard gameManager.selectionError == nil else { reportOperationError(gameManager.selectionError!); return }

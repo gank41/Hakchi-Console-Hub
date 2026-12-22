@@ -35,9 +35,10 @@ cp SwiftHakchi/Resources/AppIcon.icns "$nes_assistant_app/Contents/Resources/App
 /usr/libexec/PlistBuddy -c 'Add :CFBundleIconFile string AppIcon' "$nes_assistant_app/Contents/Info.plist"
 for bundle in "$nes_assistant_bin"/*.bundle; do
     [[ -d "$bundle" ]] || continue
-    ditto "$bundle" "$nes_assistant_app/Contents/Resources/$(basename "$bundle")"
+    ditto --norsrc --noextattr "$bundle" "$nes_assistant_app/Contents/Resources/$(basename "$bundle")"
 done
 plutil -lint "$nes_assistant_app/Contents/Info.plist"
+/usr/bin/xattr -crs "$nes_assistant_app"
 codesign --force --sign - --timestamp=none "$nes_assistant_app"
 codesign --verify --strict "$nes_assistant_app"
 ln -sfn "$nes_assistant_app" "$nes_assistant_root/Latest.app"

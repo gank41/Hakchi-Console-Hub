@@ -32,13 +32,13 @@ struct SNESLibraryMenu: Sendable {
     }
 
     static func fileLimit(_ path:String,version:Int) throws -> Int {
-        guard [1,2,3,4].contains(version) else {throw failure()}
+        guard [1,2,3,4,5,6].contains(version) else {throw failure()}
         let parts=path.split(separator:"/",omittingEmptySubsequences:false).map(String.init)
         guard parts.count==4,parts[0]=="pages",parts[1].range(of:#"^[0-9]{3}$"#,options:.regularExpression) != nil,
               let page=Int(parts[1]),page<32,
               parts[2].range(of:#"^CLV-[PUS]-[A-Z0-9]{5}$"#,options:.regularExpression) != nil else {throw failure()}
         if parts[3]==parts[2]+".desktop" {return 16384}
-        guard [2,4].contains(version),!parts[2].hasPrefix("CLV-P-"),
+        guard [2,4,6].contains(version),!parts[2].hasPrefix("CLV-P-"),
               parts[3]==parts[2]+".png" || parts[3]==parts[2]+"_small.png" else {throw failure()}
         return 262144
     }
@@ -71,7 +71,7 @@ struct SNESLibraryMenu: Sendable {
     }
     func validate() throws {
         let m = description
-        guard [1,2,3,4].contains(m.version), m.graph.screens.count <= 32, m.objects.count <= 1024, m.files.count <= 2048,
+        guard [1,2,3,4,5,6].contains(m.version), m.graph.screens.count <= 32, m.objects.count <= 1024, m.files.count <= 2048,
               sources.count <= 768, manifest.count <= 1024 * 1024, SNESDataSnapshotChunk.isDigest(m.catalogSHA256),
               try manifest == Self.encode(m), sourceSHA256 == BackupManifest.digest(try Self.encode(sources)),
               m.objects.map(\.name) == m.objects.map(\.name).sorted(), Set(m.objects.map(\.name)) == Set(objects.keys),
@@ -87,7 +87,7 @@ struct SNESLibraryMenu: Sendable {
               m.structure.mode == .automatic || m.structure.mode == .stockRootAutomatic || m.structure.mode == m.graph.resolvedMode else { throw Self.failure() }
         var bytes = 0
         for record in m.objects {
-            try record.validate(allowCompatibility: [3,4].contains(m.version))
+            try record.validate(allowCompatibility: [3,4,5,6].contains(m.version))
             guard let data = objects[record.name], data.count == record.byteCount, BackupManifest.digest(data) == record.sha256 else { throw Self.failure() }
             bytes += data.count; guard bytes <= 128 * 1024 * 1024 else { throw Self.failure() }
         }
@@ -117,16 +117,20 @@ struct SNESLibraryMenu: Sendable {
                     }
                     guard code.range(of: #"^CLV-U-[A-Z0-9]{5}$"#, options: .regularExpression) != nil,
                           let rom = placement.rom, objects[rom] != nil,
-                          fields["path"] == "/var/lib/clover/profiles/0/" + code else { throw Self.failure() }
+                          fields["code"] == code, fields["path"] == "/var/lib/clover/profiles/0/" + code else { throw Self.failure() }
                     if placement.kind == "import" {
                         guard rom.hasSuffix(".sfrom"),
                               fields["exec"] == "/usr/bin/clover-canoe-shvc -rom " + Self.namespace + "/objects/" + rom + " --volume 100 -rollback-snapshot-period 600" else { throw Self.failure() }
                     } else {
                         // Versions 3 and 4 remain blocked from transfer until the
                         // supervisor and recovery workflow are complete.
-                        guard [3,4].contains(m.version), placement.kind == "compat",
+                        let launcher = [5,6].contains(m.version)
+                            ? "/mnt/swifthakchi/hakchi-module/bin/snes9x2010 " + Self.namespace + "/objects/" + rom
+                            : "/mnt/swifthakchi/hc-snes-superv --game " + code + " --rom " + Self.namespace + "/objects/" + rom
+                        guard [3,4,5,6].contains(m.version), placement.kind == "compat",
                               rom.range(of: #"^[0-9a-f]{64}\.(sfc|smc)$"#, options: .regularExpression) != nil,
-                              fields["exec"] == "/mnt/swifthakchi/hc-snes-superv --game " + code + " --rom " + Self.namespace + "/objects/" + rom else { throw Self.failure() }
+                              (fields["exec"] == launcher || ([5,6].contains(m.version) && fields["savecount"] == "0" &&
+                                fields["exec"] == SNESDirectModuleLauncher.path + " " + code + " " + Self.namespace + "/objects/" + rom)) else { throw Self.failure() }
                     }
                     referenced.insert(rom)
                 case .link(let target):
@@ -140,7 +144,7 @@ struct SNESLibraryMenu: Sendable {
                       small == large.replacingOccurrences(of: ".png", with: "_small.png"),
                       fields["code"] == code else { throw Self.failure() }
                 let a:Data,b:Data
-                if m.version==1 || m.version==3 {
+                if [1,3,5].contains(m.version) {
                     guard let largeData=objects[large],let smallData=objects[small],
                           fields["icon"]==Self.namespace+"/objects/"+large else {throw Self.failure()}
                     a=largeData;b=smallData
@@ -167,16 +171,16 @@ struct SNESLibraryMenu: Sendable {
                 }
             }
         }
-        guard bytes+([2,4].contains(m.version) ? files.values.reduce(0,{$0+$1.count}):0)<=128*1024*1024 else {throw Self.failure()}
+        guard bytes+([2,4,6].contains(m.version) ? files.values.reduce(0,{$0+$1.count}):0)<=128*1024*1024 else {throw Self.failure()}
         guard index == m.placements.count, paths == Set(files.keys), referenced == Set(objects.keys), selectedStock == stockCodes else { throw Self.failure() }
     }
 
     /// Match the original SNES UI: thumbnail directory plus CODE_small.png.
     /// ROMs stay in the immutable shared pool. PNGs occur only as menu-local files.
     func withNativeArtwork() throws -> Self {
-        guard [1,2,3,4].contains(description.version) else { throw Self.failure() }
+        guard [1,2,3,4,5,6].contains(description.version) else { throw Self.failure() }
         try validate()
-        if [2,4].contains(description.version) {return self}
+        if [2,4,6].contains(description.version) {return self}
         var nativeFiles=files
         for item in description.placements where item.kind != "stock" {
             let prefix=String(format:"pages/%03d/%@/%@",item.page,item.code,item.code)
@@ -192,12 +196,52 @@ struct SNESLibraryMenu: Sendable {
         let romNames=Set(description.placements.compactMap(\.rom))
         let nativeObjects=objects.filter {romNames.contains($0.key)}
         let d=description
-        let next=Manifest(version:d.version==3 ? 4:2,id:d.id,catalogSHA256:d.catalogSHA256,graph:d.graph,structure:d.structure,order:d.order,
+        let next=Manifest(version:d.version==5 ? 6 : d.version==3 ? 4:2,id:d.id,catalogSHA256:d.catalogSHA256,graph:d.graph,structure:d.structure,order:d.order,
             objects:d.objects.filter {romNames.contains($0.name)},
             files:nativeFiles.keys.sorted().map {.init(path:$0,byteCount:nativeFiles[$0]!.count,sha256:BackupManifest.digest(nativeFiles[$0]!))},
             stock:d.stock,placements:d.placements)
         let value=Self(description:next,files:nativeFiles,objects:nativeObjects,sources:sources,manifest:try Self.encode(next),sourceSHA256:sourceSHA256)
         try value.validate();return value
+    }
+
+    /// Build an offline menu for the published Hakchi Snes9x module. It does
+    /// not install the module or authorize transfer to a console.
+    var usesDirectModulePlayer: Bool {
+        description.placements.contains { item in
+            guard item.kind == "compat" else { return false }
+            let path = String(format: "pages/%03d/%@/%@.desktop", item.page, item.code, item.code)
+            guard let data = files[path], let fields = try? SNESOneGameMenu.fields(data) else { return false }
+            return fields["exec"]?.hasPrefix(SNESDirectModuleLauncher.path + " ") == true
+        }
+    }
+
+    func withHakchiModuleLauncher(direct: Bool = false) throws -> Self {
+        try validate()
+        guard [3,4].contains(description.version), description.placements.contains(where: { $0.kind == "compat" }) else { throw Self.failure() }
+        var updated = files
+        for item in description.placements where item.kind == "compat" {
+            guard let rom = item.rom else { throw Self.failure() }
+            let path = String(format: "pages/%03d/%@/%@.desktop", item.page, item.code, item.code)
+            guard let raw = updated[path], let text = String(data: raw, encoding: .utf8) else { throw Self.failure() }
+            let old = "Exec=/mnt/swifthakchi/hc-snes-superv --game " + item.code + " --rom " + Self.namespace + "/objects/" + rom
+            let player = direct ? SNESDirectModuleLauncher.path + " " + item.code : "/mnt/swifthakchi/hakchi-module/bin/snes9x2010"
+            let replacement = "Exec=" + player + " " + Self.namespace + "/objects/" + rom
+            let lines = text.components(separatedBy: "\n")
+            guard lines.filter({ $0 == old }).count == 1 else { throw Self.failure() }
+            updated[path] = Data(lines.map { line in
+                if line == old { return replacement }
+                if direct && line.hasPrefix("SaveCount=") { return "SaveCount=0" }
+                return line
+            }.joined(separator: "\n").utf8)
+        }
+        let d = description
+        let manifest = Manifest(version: d.version == 3 ? 5 : 6, id: d.id, catalogSHA256: d.catalogSHA256,
+            graph: d.graph, structure: d.structure, order: d.order, objects: d.objects,
+            files: updated.keys.sorted().map { .init(path: $0, byteCount: updated[$0]!.count, sha256: BackupManifest.digest(updated[$0]!)) },
+            stock: d.stock, placements: d.placements)
+        let result = Self(description: manifest, files: updated, objects: objects, sources: sources,
+                          manifest: try Self.encode(manifest), sourceSHA256: sourceSHA256)
+        try result.validate(); return result
     }
 
     @MainActor static func originalGames(originals: SNESOriginalGamesFrame, id: UUID = UUID()) throws -> Self {

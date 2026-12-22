@@ -4,6 +4,29 @@ import SwiftHakchiCore
 @testable import SwiftHakchi
 
 struct SNESLibraryConnectionTests {
+    @Test func pendingSessionReadRequiresAConnectedConsole() async throws {
+        let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("CLV-U-A0001", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data("abc".utf8).write(to: folder.appendingPathComponent("game.sfc"))
+        var game = Game(code: "CLV-U-A0001", desktopContent: "Name=Game\n", consoleType: .snesUsa, source: .local)
+        game.romPath = folder.path
+        let source = try SNESLibraryROMSource.capture(directory: folder, filename: "game.sfc").0
+        let request = try SNESCompatibilityLaunchRequest.prepare(game: game, source: source,
+            session: Data([1] + Array(repeating: 0, count: 15)), epoch: 1)
+        let io = SNESConnectionFake(fault: "source-missing")
+        let session = SNESLibraryConnectionSession(attachment: SNESLibraryContextTests.device(), io: io)
+        await #expect(throws: (any Error).self) {
+            try await session.captureDirectPending(request: request, workspace: "pending-11000000000000000000000000000000", helperSHA256: String(repeating: "a", count: 64))
+        }
+        await #expect(throws: (any Error).self) {
+            try await session.captureDirectPendingInventory(request: request, helperSHA256: SNESDirectRecoveryHelper.sha256)
+        }
+        await #expect(throws: LegacyInspectionError.self) {
+            try await session.directSaveReport(for: game.name, request: request)
+        }
+        #expect(await io.events.isEmpty)
+    }
     @Test func connectionProgressIdentifiesTheSlowOwnerLookupAndFailureStillClosesUSB() async throws {
         let io = SNESConnectionFake(fault: "source-missing"), progress = SNESConnectionProgressLog()
         let session = SNESLibraryConnectionSession(attachment: SNESLibraryContextTests.device(), io: io)

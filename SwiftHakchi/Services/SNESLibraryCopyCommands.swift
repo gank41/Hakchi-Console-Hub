@@ -13,9 +13,29 @@ enum SNESLibraryCopyCommands {
         }
     }
     static func prepare(menu: SNESLibraryMenu, before: SNESLibraryInventory, runtimeSHA256: String, challenge: UUID) throws -> Request {
+        try prepare(menu: menu, before: before, runtimeSHA256: runtimeSHA256, challenge: challenge, moduleCandidate: false)
+    }
+    /// The caller must independently verify the reviewed startup and permit.
+    static func prepareReviewed(menu: SNESLibraryMenu, before: SNESLibraryInventory, runtimeSHA256: String, challenge: UUID) throws -> Request {
+        if menu.description.version == 6 {
+            return try prepareCompatibilityCandidate(menu: menu, before: before, runtimeSHA256: runtimeSHA256, challenge: challenge)
+        }
+        return try prepare(menu: menu, before: before, runtimeSHA256: runtimeSHA256, challenge: challenge)
+    }
+    /// Builds a copy stream for a separately reviewed temporary startup. This
+    /// does not install the emulator or grant permission to contact a console.
+    static func prepareCompatibilityCandidate(menu: SNESLibraryMenu, before: SNESLibraryInventory,
+                                              runtimeSHA256: String, challenge: UUID) throws -> Request {
+        guard menu.description.version == 6 else { throw SNESLibraryMenu.failure() }
+        return try prepare(menu: menu, before: before, runtimeSHA256: runtimeSHA256, challenge: challenge, moduleCandidate: true)
+    }
+    private static func prepare(menu: SNESLibraryMenu, before: SNESLibraryInventory, runtimeSHA256: String,
+                                challenge: UUID, moduleCandidate: Bool) throws -> Request {
         try menu.validate()
         guard before.excludedMenuID == nil, before.selection.id != menu.id, !before.menus.contains(where: { $0.id == menu.id }) else { throw SNESLibraryMenu.failure() }
-        let capacity = try SNESLibraryCapacity.project(menu: menu, inventory: before.capacity, expectedContext: before.contextSHA256)
+        let capacity = try moduleCandidate
+            ? SNESLibraryCapacity.projectCompatibilityCandidate(menu: menu, inventory: before.capacity, expectedContext: before.contextSHA256)
+            : SNESLibraryCapacity.project(menu: menu, inventory: before.capacity, expectedContext: before.contextSHA256)
         guard capacity.canFit else { throw SNESLibraryCompatibility.failure("There is not enough free console space for this copy. Choose fewer games and refresh the review.") }
         var records: [(String, Data)] = [], reused: [(String, SNESLibraryObjects.Record)] = []
         for record in menu.objectRecords {
@@ -27,7 +47,8 @@ enum SNESLibraryCopyCommands {
         for record in menu.description.files.sorted(by: { $0.path < $1.path }) {
             records.append(("menus/" + menu.id.uuidString + "/" + record.path, try checked(menu.files[record.path], size: record.byteCount, hash: record.sha256)))
         }
-        let wire = try SNESLibraryStartupScripts.manifest(for: menu), wireHash = BackupManifest.digest(wire), descriptionHash = BackupManifest.digest(menu.manifest)
+        let wire = try moduleCandidate ? SNESLibraryStartupScripts.compatibilityCandidateManifest(for: menu) : SNESLibraryStartupScripts.manifest(for: menu)
+        let wireHash = BackupManifest.digest(wire), descriptionHash = BackupManifest.digest(menu.manifest)
         // Restore description first, runtime manifest last. A partial menu can never be selected.
         records.append(("descriptions/" + menu.id.uuidString + ".json", menu.manifest))
         records.append(("menus/" + menu.id.uuidString + "/menu.manifest", wire))
@@ -50,7 +71,8 @@ enum SNESLibraryCopyCommands {
         }
         // The USB daemon inherits a 512 KiB file cap. Raise only this request's child,
         // bounded to its largest reviewed file; leave the daemon and console startup unchanged.
-        guard let largest = records.map({ $0.1.count }).max(), largest > 0, largest <= 4 * 1024 * 1024 + 96 else { throw SNESLibraryMenu.failure() }
+        guard let largest = records.map({ $0.1.count }).max(), largest > 0,
+              largest <= 4 * 1024 * 1024 + (moduleCandidate ? 512 : 96) else { throw SNESLibraryMenu.failure() }
         let fileLimitBlocks = (largest + 511) / 512
         var script = try SNESLibraryInventoryCommands.prefix(context: before.contextSHA256, hwid: before.hwid, runtime: runtimeSHA256)
         script += "current_selection() {\n" + previousCheck + "}\ncurrent_selection\numask 077\nulimit -f \(fileLimitBlocks)\n"
@@ -173,7 +195,7 @@ enum SNESLibraryCopyCommands {
 }
 struct SNESLibraryCopyStream: Sendable {
     let command: String, input: Data
-    fileprivate init(script: String, body: Data) throws {
+    init(script: String, body: Data) throws {
         let source = Data(script.trimmingCharacters(in: .newlines).utf8)
         guard !source.isEmpty, source.count <= 65536, !source.contains(0), !body.isEmpty, body.count <= 160 * 1024 * 1024 else { throw LegacyInspectionError.outputLimit }
         command = #"B=/mnt/swifthakchi/busybox; s=$("$B" dd bs=1 count=\#(source.count) 2>/dev/null); h=$(printf '%s' "$s" | "$B" sha256sum); [ "${h%% *}" = '\#(BackupManifest.digest(source))' ] || exit 1; eval "$s""#

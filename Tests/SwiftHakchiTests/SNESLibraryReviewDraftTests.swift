@@ -4,6 +4,246 @@ import SwiftHakchiCore
 @testable import SwiftHakchi
 
 @MainActor struct SNESLibraryReviewDraftTests {
+    @Test func skippingUnavailableGamesKeepsOnlyPlayableCandidatesForTheSelectedPlayer() throws {
+        let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
+        let (initial, originals) = try SNESLibraryMaterialTests().fixture(root, count: 4)
+        var rows = initial.rows
+        for index in [1, 2, 3] {
+            let row = rows[index]
+            rows[index] = .init(game: row.game, source: row.source, prepared: nil, issue: "Requires review",
+                                matches: [], evidence: .distinct,
+                                preparationError: index == 2 ? .checksumNeedsReview : .unsupportedRegion)
+        }
+        let missingArt = rows[3].game
+        try FileManager.default.removeItem(at: URL(fileURLWithPath: missingArt.romPath).appendingPathComponent(missingArt.code + ".png"))
+        let review = SNESLibraryCompatibility(rows: rows, stockCodes: initial.stockCodes)
+        let selected = Set(rows.map { $0.game.code })
+        var draft = try SNESLibraryReviewDraft(review: review, originals: originals,
+            cache: SNESLibraryObjectCache.prepare(review: review), selected: selected, structure: .init(), order: .title)
+        let nativeExclusions = Set(rows.dropFirst().map { $0.game.code })
+        #expect(draft.excludedCodes == nativeExclusions)
+        draft.setAllowSkippingUnavailable(true)
+        try draft.setHakchiPlayer(true)
+        #expect(draft.excludedCodes == Set([rows[2].game.code, missingArt.code]))
+        #expect(draft.effectiveImportCount == 2 && draft.selected == selected)
+
+        let art = SNESLibraryMenu.NavigationArtwork(more: oneGameSyntheticArt(), back: oneGameSyntheticArt(), custom: [:])
+        let menu = try draft.hakchiModuleMenu(artwork: art, direct: true)
+        let imports = menu.description.placements.filter { selected.contains($0.code) }
+        #expect(Set(imports.map { $0.code }) == Set([rows[0].game.code, rows[1].game.code]))
+        #expect(imports.first { $0.code == rows[1].game.code }?.kind == "compat")
+        #expect(imports.first { $0.code == rows[0].game.code }?.kind == "import")
+        try draft.setSelected(rows[1].game.code, selected: false)
+        let nativeOnly = try draft.hakchiModuleMenu(artwork: art, direct: true)
+        #expect(nativeOnly.description.placements.allSatisfy { $0.kind != "compat" })
+        try draft.setSelected(rows[1].game.code, selected: true)
+        try draft.setHakchiPlayer(false)
+        #expect(draft.excludedCodes == nativeExclusions && draft.effectiveImportCount == 1)
+        #expect(draft.selected == selected && draft.allowSkippingUnavailable)
+    }
+
+    @Test func hakchiModuleMenuKeepsCheatNamedGameBytesAndUsesInstalledCore() throws {
+        let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
+        let (initial, originals) = try SNESLibraryMaterialTests().fixture(root)
+        var game = initial.rows[0].game
+        let metadataURL = URL(fileURLWithPath: game.romPath).appendingPathComponent(game.code + ".desktop")
+        let metadata = try String(contentsOf: metadataURL, encoding: .utf8).replacingOccurrences(of: "Imported 1", with: "Imported 1 [Cheat Code]")
+        try Data(metadata.utf8).write(to: metadataURL)
+        game = Game(code: game.code, desktopContent: metadata, consoleType: .snesUsa, source: .local)
+        game.romPath = metadataURL.deletingLastPathComponent().path
+        let first = try #require(SNESLibraryCompatibility.review(games: [game], originals: originals).rows.first)
+        let special = SNESLibraryCompatibility.Row(game: first.game, source: first.source, prepared: nil,
+            issue: "Needs support", matches: [], evidence: .distinct, preparationError: .unsupportedCartridge)
+        let review = SNESLibraryCompatibility(rows: [special, initial.rows[1]], stockCodes: initial.stockCodes)
+        let draft = try SNESLibraryReviewDraft(review: review, originals: originals,
+            cache: SNESLibraryObjectCache.prepare(review: review), selected: Set(review.rows.map { $0.game.code }),
+            structure: .init(), order: .title)
+        let art = SNESLibraryMenu.NavigationArtwork(more: oneGameSyntheticArt(), back: oneGameSyntheticArt(), custom: [:])
+        let old = try draft.compatibilityMenuCandidate(sessions: [first.game.code: Data([7] + Array(repeating: 0, count: 15))], epoch: 4, artwork: art)
+        let module = try draft.compatibilityMenuCandidate(sessions: [first.game.code: Data([7] + Array(repeating: 0, count: 15))], epoch: 4, artwork: art, useHakchiModule: true)
+        let generated = try draft.hakchiModuleMenu(artwork: art)
+        #expect(generated.description.version == 6)
+        let moduleObjects = try draft.prepareCompatibilityObjects(sessions: [first.game.code: Data([7] + Array(repeating: 0, count: 15))], epoch: 4, includeCustomSupport: false)
+        #expect(moduleObjects.supportPayload == nil && moduleObjects.frontendPackage == nil && moduleObjects.corePackage == nil)
+        #expect(old.description.version == 3 && module.description.version == 5)
+        #expect(module.objects == old.objects && module.sources == old.sources)
+        let placement = try #require(module.description.placements.first { $0.code == first.game.code })
+        let rom = try #require(placement.rom)
+        let selectedRequest = try review.prepareCompatibilityLaunch(code: first.game.code, selected: [first.game.code], decisions: [:],
+            session: Data([7] + Array(repeating: 0, count: 15)), epoch: 4)
+        #expect(rom == selectedRequest.source.sha256 + ".sfc")
+        let syncPlacement = try #require(generated.description.placements.first { $0.code == first.game.code })
+        let syncROM = try #require(syncPlacement.rom)
+        let syncDesktop = String(format: "pages/%03d/%@/%@.desktop", syncPlacement.page, first.game.code, first.game.code)
+        #expect(syncROM == rom)
+        #expect(try SNESOneGameMenu.fields(#require(generated.files[syncDesktop]))["exec"] == "/mnt/swifthakchi/hakchi-module/bin/snes9x2010 \(SNESLibraryMenu.namespace)/objects/\(syncROM)")
+        let directModule = try draft.hakchiModuleMenu(artwork: art, direct: true)
+        let moduleBytes = try #require(directModule.files[syncDesktop])
+        let directFields = try SNESOneGameMenu.fields(moduleBytes)
+        #expect(directModule.usesDirectModulePlayer && !generated.usesDirectModulePlayer)
+        #expect(directFields["exec"] == SNESDirectModuleLauncher.path + " " + first.game.code + " " + SNESLibraryMenu.namespace + "/objects/" + syncROM)
+        #expect(directFields["savecount"] == "0" && directModule.objects == generated.objects)
+        if let fixturePath = ProcessInfo.processInfo.environment["HC_SYNC_BINDING_FIXTURE"] {
+            let fixture = URL(fileURLWithPath: fixturePath, isDirectory: true)
+            try selectedRequest.frame.write(to: fixture.appendingPathComponent("frame"))
+            try Data(syncROM.utf8).write(to: fixture.appendingPathComponent("rom-name"))
+            try #require(generated.objects[syncROM]).write(to: fixture.appendingPathComponent("rom"))
+            try moduleBytes.write(to: fixture.appendingPathComponent("module.desktop"))
+            let directMenu = try old.withNativeArtwork()
+            let directPlacement = try #require(directMenu.description.placements.first { $0.code == first.game.code })
+            let directDesktop = String(format: "pages/%03d/%@/%@.desktop", directPlacement.page, first.game.code, first.game.code)
+            let directBytes = try #require(directMenu.files[directDesktop])
+            let directFields = try SNESOneGameMenu.fields(directBytes)
+            let directEntry = try #require(directFields["exec"])
+            try Data(directEntry.utf8).write(to: fixture.appendingPathComponent("direct-entry"))
+        }
+        let path = String(format: "pages/%03d/%@/%@.desktop", placement.page, first.game.code, first.game.code)
+        #expect(try SNESOneGameMenu.fields(#require(module.files[path]))["exec"] == "/mnt/swifthakchi/hakchi-module/bin/snes9x2010 \(SNESLibraryMenu.namespace)/objects/\(rom)")
+        #expect(try SNESOneGameMenu.fields(#require(module.files[path]))["name"] == "Imported 1 [Cheat Code]")
+        let renderedModule = try module.withNativeArtwork()
+        #expect(renderedModule.description.version == 6)
+        #expect(generated.objects == renderedModule.objects)
+        let temporary = try SNESHakchiTemporaryGame.prepare(menu: renderedModule, code: first.game.code, nonce: UUID())
+        let temporaryFields = try SNESOneGameMenu.fields(temporary.desktop)
+        #expect(temporaryFields["exec"] == temporary.root + "/launch")
+        #expect(temporaryFields["path"] == temporary.root + "/profile")
+        #expect(temporaryFields["icon"] == temporary.root + "/menu/" + temporary.code + "/" + temporary.code + ".png")
+        #expect(temporaryFields["code"] == temporary.code && temporary.code != first.game.code)
+        #expect(temporaryFields["name"] == "Imported 1 [Cheat Code]")
+        #expect(temporary.rom == renderedModule.objects[rom])
+        let fake = root.appendingPathComponent("fake-player"), arguments = root.appendingPathComponent("player-args")
+        try Data("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HC_CAPTURE\"\n".utf8).write(to: fake)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fake.path)
+        let launcherScript = String(decoding: temporary.launcher, as: UTF8.self).replacingOccurrences(of: "/mnt/swifthakchi/hakchi-module/bin/snes9x2010", with: fake.path)
+        let launcherProcess = Process(); launcherProcess.executableURL = URL(fileURLWithPath: "/bin/sh")
+        launcherProcess.arguments = ["-c", launcherScript, "trial", "--save-data-backing-file", "/var/lib/existing-save", "--save-on-quit", "/var/lib/existing-state"]
+        var env = ProcessInfo.processInfo.environment; env["HC_CAPTURE"] = arguments.path; launcherProcess.environment = env
+        try launcherProcess.run(); launcherProcess.waitUntilExit(); #expect(launcherProcess.terminationStatus == 0)
+        let captured = try String(contentsOf: arguments, encoding: .utf8).components(separatedBy: "\n")
+        let backing = try #require(captured.lastIndex(of: "--save-data-backing-file"))
+        let state = try #require(captured.lastIndex(of: "--save-on-quit"))
+        #expect(captured[backing + 1] == temporary.root + "/profile/cartridge.sram")
+        #expect(captured[state + 1] == temporary.root + "/profile/output/savestate")
+        for (option, path) in [
+            ("--rollback-input-dir", "/profile/input"), ("--rollback-output-dir", "/profile/output"),
+            ("--load-state-file", "/profile/input/savestate"), ("--save-screenshot-on-quit", "/profile/screenshot.png"),
+            ("--load-time-path", "/profile/input/time.txt"), ("--save-time-path", "/profile/output/time.txt")
+        ] {
+            let index = try #require(captured.lastIndex(of: option))
+            #expect(captured[index + 1] == temporary.root + path)
+        }
+        #expect(throws: (any Error).self) { try SNESHakchiTemporaryGame.prepare(menu: renderedModule, code: "CLV-U-NONE1", nonce: UUID()) }
+        #expect(throws: (any Error).self) { try SNESHakchiTemporaryGame.prepare(menu: renderedModule, code: initial.rows[1].game.code, nonce: UUID()) }
+        let activeNonce = UUID(), activeSource = SNESLibraryInventoryTests()
+        let activeFrame = try activeSource.frame(challenge: activeNonce, menu: renderedModule)
+        let active = try activeSource.parse(activeFrame, challenge: activeNonce)
+        #expect(active.selection.id == renderedModule.id && active.capacity.objects[rom] != nil)
+        let inventorySource = SNESLibraryInventoryTests(), nonce = UUID()
+        let inventory = try inventorySource.parse(inventorySource.frame(challenge: nonce), challenge: nonce)
+        #expect(throws: (any Error).self) {
+            try SNESLibraryCopyCommands.prepare(menu: renderedModule, before: inventory, runtimeSHA256: String(repeating: "b", count: 64), challenge: UUID())
+        }
+        let staged = try SNESLibraryCopyCommands.prepareCompatibilityCandidate(menu: renderedModule, before: inventory, runtimeSHA256: String(repeating: "b", count: 64), challenge: UUID())
+        let wire = try SNESLibraryStartupScripts.compatibilityCandidateManifest(for: renderedModule)
+        #expect(staged.wireSHA256 == BackupManifest.digest(wire))
+        let romBytes = try #require(renderedModule.objects[rom])
+        #expect(staged.body.range(of: wire) != nil && staged.body.range(of: romBytes) != nil)
+        #expect(staged.script.contains("SELECTOR_CHANGED=0"))
+        let data = root.appendingPathComponent("console-data"), runtime = root.appendingPathComponent("runtime")
+        for directory in [data, runtime, data.appendingPathComponent("clover")] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let settings = data.appendingPathComponent("clover/settings.json"), sentinel = Data("existing console data".utf8)
+        try sentinel.write(to: settings)
+        let pin = try SNESLibraryCopyCommandsTests().makeRuntime(root: root, data: data, runtime: runtime, fault: "valid")
+        let script = staged.script.replacingOccurrences(of: "stat -L -c '%s' \"/proc/$$/fd/7\"", with: "stat -c '%s' \"$stage/.upload\"")
+            .replacingOccurrences(of: "/mnt/swifthakchi", with: runtime.path)
+            .replacingOccurrences(of: "/var/lib", with: data.path).replacingOccurrences(of: "/etc/clover", with: root.path)
+            .replacingOccurrences(of: "/proc/mounts", with: root.appendingPathComponent("mounts").path)
+            .replacingOccurrences(of: "440b72b46c50939356768f35ea02b682176ca49ef07b3702ee75912af74aabd6", with: pin)
+            .replacingOccurrences(of: String(repeating: "b", count: 64), with: BackupManifest.digest(try Data(contentsOf: runtime.appendingPathComponent("runtime-files.sha256"))))
+        let command = root.appendingPathComponent("copy-module-candidate.sh"), input = root.appendingPathComponent("copy-module-candidate.bin")
+        try Data(script.utf8).write(to: command); try staged.body.write(to: input)
+        let process = Process(), stdin = try FileHandle(forReadingFrom: input), stderr = Pipe()
+        defer { try? stdin.close() }
+        process.executableURL = URL(fileURLWithPath: "/bin/sh"); process.arguments = [command.path]
+        process.standardInput = stdin; process.standardOutput = FileHandle.nullDevice; process.standardError = stderr
+        try process.run()
+        let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: deadline)
+        defer { deadline.cancel() }
+        process.waitUntilExit()
+        let errors = stderr.fileHandleForReading.readDataToEndOfFile()
+        #expect(process.terminationStatus == 0, "\(String(decoding: errors, as: UTF8.self))")
+        let namespace = data.appendingPathComponent("swifthakchi/snes-v2")
+        #expect(try Data(contentsOf: namespace.appendingPathComponent("objects/" + rom)) == romBytes)
+        #expect(try Data(contentsOf: namespace.appendingPathComponent("menus/" + renderedModule.id.uuidString + "/menu.manifest")) == wire)
+        #expect(try Data(contentsOf: settings) == sentinel)
+        #expect(!FileManager.default.fileExists(atPath: namespace.appendingPathComponent("active-menu").path))
+        let convertedAfterArtwork = try old.withNativeArtwork().withHakchiModuleLauncher()
+        let convertedBeforeArtwork = try old.withHakchiModuleLauncher().withNativeArtwork()
+        #expect(convertedAfterArtwork.manifest == convertedBeforeArtwork.manifest)
+        #expect(convertedAfterArtwork.files == convertedBeforeArtwork.files && convertedAfterArtwork.objects == convertedBeforeArtwork.objects)
+        #expect(throws: (any Error).self) { try SNESLibraryMaterial.freeze(menu: module, in: root) }
+        let candidate = try SNESLibraryMaterial.freezeCompatibilityCandidate(menu: module, in: root)
+        #expect(try SNESLibraryMaterial.loadCompatibilityCandidate(directory: candidate.directory, expectedReviewSHA256: candidate.reviewSHA256).menu.manifest == module.manifest)
+    }
+    @Test(arguments: ["region", "cartridge"]) func compatibilityReviewChoiceKeepsSelectionAndCanBeReversed(_ kind: String) throws {
+        let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
+        let (initial, originals) = try SNESLibraryMaterialTests().fixture(root, count: 1)
+        let game = initial.rows[0].game
+        let path = URL(fileURLWithPath: game.romPath).appendingPathComponent(game.code + ".sfc")
+        var source = try Data(contentsOf: path); let h = 0x7fc0
+        if kind == "region" { source[h+0x19] = 2 }
+        else { source[h+0x16] = 5; source[h+0x18] = 3 }
+        source[h+0x1c] = 255; source[h+0x1d] = 255; source[h+0x1e] = 0; source[h+0x1f] = 0
+        let sum = source.reduce(0) { $0 + Int($1) } & 0xffff
+        source[h+0x1c] = UInt8((sum ^ 0xffff) & 255); source[h+0x1d] = UInt8((sum ^ 0xffff) >> 8)
+        source[h+0x1e] = UInt8(sum & 255); source[h+0x1f] = UInt8(sum >> 8)
+        try source.write(to: path)
+        let review = try SNESLibraryCompatibility.review(games: [game], originals: originals)
+        var draft = try SNESLibraryReviewDraft(review: review, originals: originals,
+            cache: SNESLibraryObjectCache.prepare(review: review), selected: [game.code], structure: .init(), order: .title)
+        #expect(draft.excludedCodes == [game.code])
+        #expect(throws: (any Error).self) { try draft.menu() }
+        try draft.setTryCompatibilityReviewGames(true)
+        #expect(draft.selected == [game.code] && draft.excludedCodes.isEmpty)
+        let menu = try draft.menu()
+        #expect(menu.description.placements.contains { $0.code == game.code })
+        let material = try SNESLibraryMaterial.freeze(menu: menu, in: root)
+        try material.validate()
+        #expect(try Data(contentsOf: path) == source)
+        try draft.setTryCompatibilityReviewGames(false)
+        #expect(draft.excludedCodes == [game.code] && draft.selected == [game.code])
+        source[0] ^= 1; try source.write(to: path)
+        #expect(throws: (any Error).self) { try draft.setTryCompatibilityReviewGames(true) }
+        #expect(!draft.tryCompatibilityReviewGames)
+    }
+    @Test func compatibilityReviewRechecksDuplicateChoicesWhenEvidenceChanges() throws {
+        let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
+        let (initial, originals) = try SNESLibraryMaterialTests().fixture(root, count: 1)
+        var game = initial.rows[0].game
+        let directory = URL(fileURLWithPath: game.romPath), metadataPath = directory.appendingPathComponent(game.code + ".desktop")
+        let metadata = try String(contentsOf: metadataPath, encoding: .utf8).replacingOccurrences(of: "Imported 1", with: "Été")
+        try Data(metadata.utf8).write(to: metadataPath)
+        game = Game(code: game.code, desktopContent: metadata, consoleType: .snesUsa, source: .local); game.romPath = directory.path
+        let path = directory.appendingPathComponent(game.code + ".sfc")
+        var rom = try Data(contentsOf: path); let h = 0x7fc0
+        rom[h+0x19] = 2; rom[h+0x1c] = 255; rom[h+0x1d] = 255; rom[h+0x1e] = 0; rom[h+0x1f] = 0
+        let sum = rom.reduce(0) { $0 + Int($1) } & 0xffff
+        rom[h+0x1c] = UInt8((sum ^ 0xffff) & 255); rom[h+0x1d] = UInt8((sum ^ 0xffff) >> 8)
+        rom[h+0x1e] = UInt8(sum & 255); rom[h+0x1f] = UInt8(sum >> 8); try rom.write(to: path)
+        let review = try SNESLibraryCompatibility.review(games: [game], originals: originals,
+            stockPayloadSHA256: ["CLV-P-AAAAA": BackupManifest.digest(rom)])
+        var draft = try SNESLibraryReviewDraft(review: review, originals: originals,
+            cache: SNESLibraryObjectCache.prepare(review: review), selected: [game.code], structure: .init(), order: .title)
+        #expect(review.rows[0].matches.count == 2)
+        try draft.setDecision(game.code, resolution: .keepImported)
+        try draft.setTryCompatibilityReviewGames(true)
+        #expect(draft.review.rows[0].matches == ["CLV-P-AAAAA"])
+        #expect(draft.decisions[game.code] == nil)
+        #expect(try !draft.menu().description.placements.contains { $0.code == game.code })
+    }
     @Test(arguments: ["unsupported-rom", "missing-art"])
     func unavailableGamesStaySelectedUntilTheUserExplicitlyChoosesToSkipThem(_ fault: String) throws {
         let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }

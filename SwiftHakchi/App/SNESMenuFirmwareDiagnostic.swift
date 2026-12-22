@@ -9,8 +9,7 @@ enum SNESMenuFirmwareDiagnostic {
         loadInputs:@Sendable () async throws->RecoveryBootInputs={try PayloadService.shared.pinnedRecoveryInputs()},
         root:@Sendable ()throws->URL={try SNESFirmwareJournalPolicy.ensureRoot()},
         requireOperation:@Sendable (URL)throws->Void={try SNESFirmwareJournalPolicy.requireOperation($0)}) async throws->String? {
-        guard args.first=="--prepare-snes-menu-firmware" || args.first=="--prepare-snes-library-firmware" else {return nil}
-        let libraryUpdate=args.first=="--prepare-snes-library-firmware"
+        guard let mode = args.first, ["--prepare-snes-menu-firmware", "--prepare-snes-library-firmware", "--prepare-snes-persistent-player-firmware"].contains(mode) else { return nil }
         func path(_ s:String)->Bool {s.hasPrefix("/") && !s.contains("\0") && s.utf8.count<=4096}
         guard args.count==2,path(args[1]) else {throw SNESRuntimeBinding.failure()}
         let file=URL(fileURLWithPath:args[1]),directory=try RestoreDirectory(file.deletingLastPathComponent()),raw=try directory.read(file.lastPathComponent,maximum:65536)
@@ -24,7 +23,17 @@ enum SNESMenuFirmwareDiagnostic {
         let journal=try await SNESFirmwareJournal.reopen(operation:operation,reviewSHA256:request.parentReviewSHA256,recovery:inputs)
         let parent:SNESMenuStartupParent
         do {
-            parent=try await libraryUpdate ? journal.libraryStartupParent() : journal.menuStartupParent()
+            switch mode {
+            case "--prepare-snes-persistent-player-firmware":
+                let reviewed = try SNESStartupAdapterCandidate.load(directory: URL(fileURLWithPath: request.paths.candidate))
+                let backup = SNESDataSnapshotReceipt(directory: reviewed.backup.directory, manifestSHA256: reviewed.backup.manifestSHA256)
+                parent = try await journal.directModuleStartupParent(targetRecipe: reviewed.libraryRecipeVersion, currentData: backup)
+                try parent.require(reviewed)
+            case "--prepare-snes-library-firmware":
+                parent = try await journal.libraryStartupParent()
+            default:
+                parent = try await journal.menuStartupParent()
+            }
             try await journal.close()
         }
         catch {try? await journal.close();throw error}

@@ -5,7 +5,7 @@ games to a prepared classic console. This is a work-in-progress version. The
 first-time SNES setup guide is a preview and has not yet been tested end to end
 on a new console. A limited original-startup restore is available for some
 earlier installation records; the new app flow has not yet been tested on a
-console. Game transfers for Genesis are also still being developed.
+console. For Sega, start with the [Genesis Mini steps](#sega-genesis-and-mega-drive-mini).
 
 The SNES setup guide reviews a backup, tests and installs startup updates with
 separate confirmations, and checks the included games. It can make a new backup
@@ -17,9 +17,20 @@ Adding supported games to a prepared US SNES Classic has been tested on a
 console, including restarting and playing games. Your results may vary with
 the game file and console setup. Keep a backup before changing your console.
 
+## Install or update on a Mac
+
+1. Quit Hakchi Console Hub. Keep your existing games and backups.
+2. Open the [preview release](https://github.com/gank41/Hakchi-Console-Hub/releases/tag/v0.2.6-preview)
+   and download the file ending in **.dmg** under **Assets**.
+3. Double-click the download. Drag the app in the direction of the arrow
+   to **Applications**. Eject the disk image and open the app from **Applications**.
+4. If macOS warns you, this preview has no Developer ID signature or Apple
+   notarization. Read [Apple’s guidance](https://support.apple.com/102445) before
+   deciding whether to open it. Installing the Mac app does not change your console.
+
 ## What you need
 
-- A Mac with macOS 14 or later.
+- An Apple silicon Mac with macOS 14 or later for the downloadable preview.
 - Your game files on the Mac.
 - A supported, prepared console, a controller and a TV.
 - A USB cable that transfers data. Some cables only provide power.
@@ -41,6 +52,49 @@ keep the same backups and confirmations.
 
 Adding a game to the Mac does not immediately add it to the console.
 
+## Sega Genesis and Mega Drive Mini
+
+Choose **Sega Genesis / Mega Drive Mini** at the top of the app. This preview
+is for the first-generation Mini. The backup reader and USB menu still need
+testing on a real Sega. A new Mini can try the backup steps. It needs Hakchi
+with USB game support before it can play a USB menu. This preview does not
+install that software, restore Sega data or update the internal game menu.
+
+### Back up your console data
+
+1. Choose **Set Up Genesis**. Disconnect any other consoles. Turn the Sega
+   off and unplug its USB cable for ten seconds.
+2. Slide power ON while unplugged. Hold RESET as you reconnect the Sega to
+   your Mac with a USB data cable. Wait five seconds and release RESET.
+   The TV should stay blank. The red light may stay on.
+3. Confirm that the Sega is the only console connected and choose **Check & Back Up**.
+   Keep the app open and the Mac awake. The temporary reader checks the model,
+   copies the data area to your backup folder and compares the copy with the console.
+4. Wait for the result. After the reader closes, switch the Mini off, unplug
+   USB for ten seconds and reconnect with RESET released. Turn it on normally.
+5. Use **Show in Finder** to locate the copy. Keep the whole folder together
+   and private. **Check a Saved Backup** compares the saved data with its record
+   without using the console. This is a copy of the data area only. It cannot
+   restore the console’s startup software.
+
+### Make a separate USB game menu
+
+1. Add your own **.md**, **.gen** or **.bin** Genesis games to the Mac library.
+   Select the games you want on the USB menu. Check the list for any that
+   require RetroArch and Genesis Plus GX on the console.
+2. Choose **Sync to USB Drive** and choose the console’s region. The Sega can
+   stay disconnected. Try an empty folder on the Mac first, or select a USB
+   drive in Finder’s sidebar. Choose the drive itself, outside any subfolder.
+3. Choose **Copy Games**. Wait for the app to check the files. It creates
+   a separate menu for that region. Only selected added games are shown.
+   The app saves the previous Hub menu at the top of the drive when updating.
+   If files have changed outside the app, use an empty folder or another drive.
+4. If a copy is interrupted, keep any folder beginning with **Previous**.
+   Reconnect the drive and repeat the sync. Never erase a drive to fix a failed copy.
+5. Eject the drive in Finder. With a prepared Sega powered off, connect the
+   drive, then switch the Sega on. Turn it off before disconnecting the drive
+   to return to the internal menu. Console games and saves stay on the Mini.
+
 ## Add games to a prepared US SNES Classic
 
 1. Connect the SNES to the Mac, turn it on normally and leave its game menu on
@@ -51,17 +105,66 @@ Adding a game to the Mac does not immediately add it to the console.
 3. Check the games you want, then choose **Sync Library**. Review the games,
    folders, space and backup. Choose **Review Changes**, then follow the app's
    instructions if it asks to make a backup.
-4. Choose **Step 1. Copy Games to Console**. Once that finishes, choose
-   **Step 2. Show Updated Games**.
-5. Restart the SNES when the app asks. Check the menu and artwork, then play an
-   added game and an included game. Check the picture, sound and controller.
-6. If they work, follow the app's prompts and choose **Step 3. Finish Sync**.
-   Read the final review: it explains which temporary console files are removed.
+4. Follow the buttons to copy the games and update the game menu on your TV.
+   Keep the app open. Restart the SNES only when the app asks you to.
+5. Once the game menu appears, return to the Mac to finish. A second backup of
+   the new game library is optional. If you skip it, the app keeps the previous
+   copy on the SNES until the next sync can safely free that space.
+6. Wait for the app to say the sync is complete before closing it.
 
 Keep power and USB connected while the app is working. If a step stops or an
 error appears, read the message and follow the app's instructions before
 restarting the console or trying again. Copying a game does not guarantee it
 will play; a game marked **Needs Attention** may need different support.
+
+## Use the optional SNES player
+
+Most US games can use the built-in player. Games from other regions are
+experimental. Copying a game successfully does not guarantee it will run or save.
+
+1. If a game needs another player, open **Set Up SNES**. After setting up game
+   folders, expand **Optional compatibility player**. The app checks a temporary
+   startup and asks before installing an update.
+2. If you already installed the player through the guide, open your saved
+   installation and choose **Check Saved Menu, Folder or Player Update…**.
+   Select the saved player update. If offered, expand **Update the compatibility
+   player**. Keep your previous backups. Older setups made outside the guide
+   may need separate help. Do not start a new installation to replace a missing
+   record.
+3. Open **Sync Library**, review the games and select **Use the alternative
+   SNES player for these games**. Check the list before copying.
+4. **Save inside the game before pressing RESET.** Choose the game's Save option
+   or wait for it to save automatically. Some games only record results after a
+   full match or level. If the game has no save feature, this player can't add one.
+5. Press **RESET** once and wait for the game menu before turning off the SNES.
+   Returning directly to the menu without a save slot is expected. Open the same
+   game again and look for your progress inside the game. The alternative player
+   uses separate saves and doesn't offer console suspend points or decorative frames.
+
+**Example for Super Bases Loaded 2.** After editing a team in **Design a Team**,
+press **B** to return to the side menu. Choose **Exit** and press **A**.
+Wait for **Select Mode** to appear, then give the game about 15 seconds before
+pressing RESET. To see your changes later, open **Design a Team** and select
+the same team. You don’t have to play a match.
+
+**Example for NBA Jam – Tournament Edition.** In Head to Head, choose **Yes**
+to keep a record and enter your initials. Finish the match. On **Final Game
+Stats**, press **B** to reach **Final Score** before pressing RESET. To check
+your record, enter the same initials the next time you play. Seeing your
+initials during a match doesn’t mean the game has saved the result.
+
+If saving was interrupted, leave the console at the game menu and use **Check
+Interrupted Save** next to the game in the sync review. This check does not
+change your progress. It looks for an interrupted copy. It can't tell whether
+the game recorded a particular score or name. Follow the message for your player.
+If it tells you to open the game,
+open it once and check your progress before making another save.
+
+- For a first save, the updated player can finish saving if a complete copy survived.
+- For a later save, the new copy may already be in place. The player can finish
+  confirming it if the new copy and the previous save both pass their checks.
+- If the copies disagree, the game won't open, or your progress looks wrong,
+  stop and keep your backups. Avoid starting a new game in the same slot.
 
 ## Keep your backups
 

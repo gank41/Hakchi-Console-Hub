@@ -164,13 +164,15 @@ enum RecoveryMaterialReader {
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { throw RecoveryImageError.invalid("Cannot safely open \(url.lastPathComponent).") }
         defer { close(fd) }
-        return try read(fd: fd, maximumBytes: maximumBytes, exactBytes: exactBytes)
+        do { return try read(fd: fd, maximumBytes: maximumBytes, exactBytes: exactBytes) }
+        catch let RecoveryImageError.invalid(reason) { throw RecoveryImageError.invalid("\(url.lastPathComponent): \(reason)") }
     }
     static func readFile(directory: Int32, name: String, maximumBytes: Int) throws -> Data {
         let fd = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { throw RecoveryImageError.invalid("Missing or linked \(name); no file was read.") }
         defer { close(fd) }
-        return try read(fd: fd, maximumBytes: maximumBytes)
+        do { return try read(fd: fd, maximumBytes: maximumBytes) }
+        catch let RecoveryImageError.invalid(reason) { throw RecoveryImageError.invalid("\(URL(fileURLWithPath: name).lastPathComponent): \(reason)") }
     }
     private static func read(fd: Int32, maximumBytes: Int, exactBytes: Int? = nil) throws -> Data {
         var before = stat()

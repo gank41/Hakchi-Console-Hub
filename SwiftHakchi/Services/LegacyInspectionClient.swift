@@ -99,6 +99,21 @@ actor LegacyInspectionClient: LegacyRequestExecuting {
     func readSNESNativeProcessSnapshot() async throws -> SSHResult {
         try await executeSNESLibraryRead(SNESNativeProcessSnapshot.command, maximumBytes: 65536, timeoutMilliseconds: 30000)
     }
+    func readSNESHakchiTrialProcesses() async throws -> SSHResult {
+        try await executeSNESLibraryRead(SNESNativeProcessSnapshot.commandForHakchiTrial, maximumBytes: 65536, timeoutMilliseconds: 30000)
+    }
+    func readSNESStartupTrialLifecycle() async throws -> SSHResult {
+        try await executeSNESLibraryRead(SNESStartupLifecycleDiagnostic.command, maximumBytes: 4096, timeoutMilliseconds: 30000)
+    }
+    func readSNESStartupTrialFailure() async throws -> SSHResult {
+        try await executeSNESLibraryRead(SNESStartupFailureDiagnostic.command, maximumBytes: 80, timeoutMilliseconds: 30000)
+    }
+    func readSNESStartupTrialProgress() async throws -> SSHResult {
+        try await executeSNESLibraryRead(SNESStartupProgressDiagnostic.command, maximumBytes: 120, timeoutMilliseconds: 30000)
+    }
+    func readSNESStartupTrialChildStatus() async throws -> SSHResult {
+        try await executeSNESLibraryRead(SNESStartupChildStatusDiagnostic.command, maximumBytes: 32, timeoutMilliseconds: 30000)
+    }
     func readSNESNativeLaunchOptionNames() async throws -> SSHResult {
         try await executeSNESLibraryRead(SNESNativeProcessSnapshot.commandWithOptionNames, maximumBytes: 65536, timeoutMilliseconds: 30000)
     }
@@ -135,6 +150,105 @@ actor LegacyInspectionClient: LegacyRequestExecuting {
         let hash = BackupManifest.digest(input)
         let command = "B=/mnt/swifthakchi/busybox; s=$(\"$B\" head -c " + String(input.count) + "); h=$(printf '%s' \"$s\" | \"$B\" sha256sum); [ \"${h%% *}\" = '" + hash + "' ] || exit 1; eval \"$s\" </dev/null"
         return try await executeCommand(command, maximumBytes: 16384, binary: false, timeoutMilliseconds: 120000, input: input)
+    }
+    /// Caller binds this connection to the reported temporary USB device. The
+    /// request writes only to verified tmpfs mounts and does not select a menu.
+    func stageSNESTemporaryHakchiModule(trial: PreparedSNESStartupTrial, started: SNESStartupTrialResult,
+                                       archive: Data, challenge: UUID) async throws {
+        guard leaseID == nil, started.phase == "started" else { throw SNESRuntimeBinding.failure() }
+        try trial.validateCurrent(); _ = try started.checkedExport(trial: trial)
+        let expected = try SNESStartupTrialExpectation.checked(trial)
+        let request = try SNESHakchiModuleTemporaryDelivery.prepare(archive: archive, expected: expected, challenge: challenge)
+        let stream = try request.stream()
+        let result = try await executeCommand(stream.command, maximumBytes: 4096, binary: false, timeoutMilliseconds: 600000, input: stream.input)
+        try trial.validateCurrent(); _ = try started.checkedExport(trial: trial)
+        guard result.succeeded, result.stderr.isEmpty else { throw SNESRuntimeBinding.failure() }
+        try request.requireReceipt(result.stdoutData)
+    }
+    func stageSNESTemporaryHakchiGame(trial: PreparedSNESStartupTrial, started: SNESStartupTrialResult,
+                                     menu: SNESLibraryMenu, code: String, nonce: UUID, challenge: UUID,
+                                     direct: SNESHakchiTemporaryGameDelivery.DirectInputs? = nil) async throws -> SNESHakchiTemporaryGameDelivery.Staged {
+        guard leaseID == nil, started.phase == "started" else { throw SNESRuntimeBinding.failure() }
+        try trial.validateCurrent(); _ = try started.checkedExport(trial: trial)
+        let request = try SNESHakchiTemporaryGameDelivery.prepare(menu: menu, code: code, nonce: nonce,
+            expected: SNESStartupTrialExpectation.checked(trial), challenge: challenge, direct: direct)
+        let stream = try request.stream()
+        let result = try await executeCommand(stream.command, maximumBytes: 4096, binary: false, timeoutMilliseconds: 600000, input: stream.input)
+        try trial.validateCurrent(); _ = try started.checkedExport(trial: trial)
+        for source in menu.sources { try source.verify() }
+        guard result.succeeded, result.stderr.isEmpty else { throw SNESRuntimeBinding.failure() }
+        return try request.staged(from: result.stdoutData)
+    }
+    /// Stages only the explicitly selected direct player in the verified RAM
+    /// trial. The returned proof is required by the direct menu switch.
+    func stageSNESTemporaryDirectPlayer(trial: PreparedSNESStartupTrial, started: SNESStartupTrialResult,
+        menu: SNESLibraryMenu, code: String, nonce: UUID, stageChallenge: UUID, stageReceipt: Data,
+        modules: SNESHakchiModuleRelease.Modules, owner: Data, challenge: UUID, displayMode: String? = nil) async throws -> SNESHakchiTemporaryGameHandoff.DirectProof {
+        guard leaseID == nil, started.phase == "started" else { throw SNESRuntimeBinding.failure() }
+        try trial.validateCurrent(); _ = try started.checkedExport(trial: trial)
+        let request = try SNESHakchiTemporaryDirectDelivery.prepare(menu: menu, code: code, modules: modules, owner: owner,
+            nonce: nonce, stageChallenge: stageChallenge, stageReceipt: stageReceipt,
+            expected: SNESStartupTrialExpectation.checked(trial), challenge: challenge, directEntry: true, displayMode: displayMode)
+        let stream = try request.stream()
+        let result = try await executeCommand(stream.command, maximumBytes: 4096, binary: false, timeoutMilliseconds: 600000, input: stream.input)
+        try trial.validateCurrent(); _ = try started.checkedExport(trial: trial)
+        for source in menu.sources { try source.verify() }
+        guard result.succeeded, result.stderr.isEmpty else { throw SNESRuntimeBinding.failure() }
+        try request.requireReceipt(result.stdoutData)
+        return .init(modules: modules, owner: owner, challenge: challenge, receipt: result.stdoutData, displayMode: displayMode)
+    }
+    /// Diagnostic only: uploads a pinned reader to RAM and observes the
+    /// just-finished temporary player's RAM save. It does not transfer the save
+    /// or establish that it was flushed safely to persistent storage.
+    func observeSNESTemporaryDirectSRAM(trial: PreparedSNESStartupTrial, started: SNESStartupTrialResult,
+        direct: SNESHakchiTemporaryDirectDelivery.Request, directReceipt: Data,
+        helper: Data, daemonPID: Int, challenge: UUID) async throws -> SNESTemporarySRAMObservation.Value {
+        guard leaseID == nil, started.phase == "started" else { throw SNESRuntimeBinding.failure() }
+        try trial.validateCurrent(); _ = try started.checkedExport(trial: trial)
+        let expected = try SNESStartupTrialExpectation.checked(trial)
+        guard direct.expected.hwid == expected.hwid, direct.expected.runtimeSHA256 == expected.runtimeSHA256,
+              direct.expected.wrapperSHA256 == expected.wrapperSHA256, direct.expected.deviceVersion == expected.deviceVersion,
+              direct.expected.menuWrapperSHA256 == expected.menuWrapperSHA256 else { throw SNESRuntimeBinding.failure() }
+        let request = try SNESTemporarySRAMObservation.prepare(direct: direct, directReceipt: directReceipt,
+                                                                helper: helper, daemonPID: daemonPID, challenge: challenge)
+        let stream = try request.stream()
+        let result = try await executeCommand(stream.command, maximumBytes: 512, binary: false,
+                                              timeoutMilliseconds: 120000, input: stream.input)
+        try trial.validateCurrent(); _ = try started.checkedExport(trial: trial)
+        guard result.succeeded, result.stderr.isEmpty else { throw SNESRuntimeBinding.failure() }
+        return try request.parse(result.stdoutData)
+    }
+    func inspectSNESTemporaryHakchiGame(trial: PreparedSNESStartupTrial, started: SNESStartupTrialResult,
+                                       menu: SNESLibraryMenu, code: String, nonce: UUID, stageChallenge: UUID,
+                                       stageReceipt: Data, challenge: UUID, direct: SNESHakchiTemporaryGameHandoff.DirectProof? = nil) async throws -> Data {
+        guard leaseID == nil, started.phase == "started" else { throw SNESRuntimeBinding.failure() }
+        try trial.validateCurrent(); _ = try started.checkedExport(trial: trial)
+        let inspection = try SNESHakchiTemporaryGameHandoff.prepare(menu: menu, code: code, nonce: nonce,
+            stageChallenge: stageChallenge, stageReceipt: stageReceipt, expected: SNESStartupTrialExpectation.checked(trial), challenge: challenge, direct: direct)
+        let result = try await executeSNESLibraryRead(inspection.script, maximumBytes: 4096)
+        try trial.validateCurrent(); _ = try started.checkedExport(trial: trial)
+        for source in menu.sources { try source.verify() }
+        guard result.succeeded, result.stderr.isEmpty else { throw SNESRuntimeBinding.failure() }
+        try inspection.requireReceipt(result.stdoutData)
+        return result.stdoutData
+    }
+    /// One memory-only menu transition on the already-bound temporary boot.
+    /// A lost response is ambiguous and must not cause an automatic retry.
+    func switchSNESTemporaryHakchiGame(trial: PreparedSNESStartupTrial, started: SNESStartupTrialResult,
+                                      menu: SNESLibraryMenu, code: String, nonce: UUID, stageChallenge: UUID,
+                                      stageReceipt: Data, mcpPID: Int, daemonPID: Int, challenge: UUID,
+                                      direct: SNESHakchiTemporaryGameHandoff.DirectProof? = nil) async throws -> Data {
+        guard leaseID == nil, started.phase == "started" else { throw SNESRuntimeBinding.failure() }
+        try trial.validateCurrent(); _ = try started.checkedExport(trial: trial)
+        let request = try SNESHakchiTemporaryMenuSwitch.prepare(menu: menu, code: code, nonce: nonce,
+            stageChallenge: stageChallenge, stageReceipt: stageReceipt, expected: SNESStartupTrialExpectation.checked(trial),
+            mcpPID: mcpPID, daemonPID: daemonPID, challenge: challenge, direct: direct)
+        let result = try await executeSNESBoundScript(request.script, maximumBytes: 4096, timeoutMilliseconds: 120000)
+        try trial.validateCurrent(); _ = try started.checkedExport(trial: trial)
+        for source in menu.sources { try source.verify() }
+        guard result.succeeded, result.stderr.isEmpty else { throw SNESRuntimeBinding.failure() }
+        try request.requireReceipt(result.stdoutData)
+        return result.stdoutData
     }
     func readSNESLibraryInventory(_ context: SNESLibraryContext, challenge: UUID) async throws -> SSHResult {
         try context.requireCurrent(attachment: context.attachment, sessionID: context.sessionID)
@@ -252,8 +366,49 @@ actor LegacyInspectionClient: LegacyRequestExecuting {
         try context.requireCurrent(attachment: context.attachment, sessionID: context.sessionID)
         return observations
     }
-    /// Bounded read-only recovery correlation; the helper must already be
-    /// independently verified and the result does not authorize recovery.
+    /// Deliver the pinned inspector only into checked temporary runtime memory.
+    /// This does not alter the game menu, firmware or saved progress.
+    func deliverSNESDirectRecovery(_ context: SNESLibraryContext, before: SNESLibraryInventory) async throws {
+        guard leaseID == nil else { throw LegacyInspectionError.busy }
+        try context.requireCurrent(attachment: context.attachment, sessionID: context.sessionID)
+        guard before.contextSHA256 == context.sha256, before.hwid == context.installation.expected.hwid,
+              before.excludedMenuID == nil, !before.incompleteNamespace else { throw SNESLibraryInventory.failure() }
+        let delivery = try SNESDirectRecoveryDelivery.prepare(helper: SNESDirectRecoveryHelper.bundled(), hwid: before.hwid,
+            contextSHA256: context.sha256, runtimeSHA256: context.installation.expected.runtimeSHA256,
+            selection: before.selection, challenge: UUID())
+        let stream = try delivery.stream()
+        let result = try await executeCommand(stream.command, maximumBytes: 4096, binary: false,
+                                              timeoutMilliseconds: 180000, input: stream.input)
+        try context.requireCurrent(attachment: context.attachment, sessionID: context.sessionID)
+        guard result.succeeded, result.stderr.isEmpty else { throw SNESLibraryInventory.failure() }
+        try delivery.requireReceipt(result.stdoutData)
+    }
+    func readSNESDirectPendingList(_ context: SNESLibraryContext, request: SNESCompatibilityLaunchRequest,
+                                   helperSHA256: String) async throws -> SSHResult {
+        guard leaseID == nil else { throw LegacyInspectionError.busy }
+        try context.requireCurrent(attachment: context.attachment, sessionID: context.sessionID)
+        let prepared = try SNESDirectPendingCommand.prepareList(request: request, helperSHA256: helperSHA256)
+        let result = try await executeCommand(prepared.command, maximumBytes: SNESDirectPendingInventory.maximumBytes, binary: true,
+                                              timeoutMilliseconds: 30000, input: prepared.input)
+        try context.requireCurrent(attachment: context.attachment, sessionID: context.sessionID)
+        guard result.succeeded, result.stderr.isEmpty else { throw SNESLibraryMenu.failure() }
+        _ = try SNESDirectPendingInventory.decode(result.stdoutData)
+        try request.verifySource(); try context.requireCurrent(attachment: context.attachment, sessionID: context.sessionID)
+        return result
+    }
+    func readSNESDirectPending(_ context: SNESLibraryContext, request: SNESCompatibilityLaunchRequest,
+                               workspace: String, helperSHA256: String) async throws -> SSHResult {
+        guard leaseID == nil else { throw LegacyInspectionError.busy }
+        try context.requireCurrent(attachment: context.attachment, sessionID: context.sessionID)
+        let prepared = try SNESDirectPendingCommand.prepare(request: request, workspace: workspace, helperSHA256: helperSHA256)
+        let result = try await executeCommand(prepared.command, maximumBytes: 163, binary: true,
+                                              timeoutMilliseconds: 30000, input: prepared.input)
+        try context.requireCurrent(attachment: context.attachment, sessionID: context.sessionID)
+        guard result.succeeded, result.stderr.isEmpty, result.stdoutData.count == 163 else { throw SNESLibraryMenu.failure() }
+        _ = try SNESDirectPendingSession.decode(result.stdoutData, workspace: workspace, matching: request)
+        try context.requireCurrent(attachment: context.attachment, sessionID: context.sessionID)
+        return result
+    }
     func readSNESCompatibilityRecovery(_ context: SNESLibraryContext, request: SNESCompatibilityLaunchRequest,
                                        helperSHA256: String) async throws -> SSHResult {
         guard leaseID == nil else { throw LegacyInspectionError.busy }
@@ -405,8 +560,30 @@ actor LegacyInspectionClient: LegacyRequestExecuting {
         try plan.requireOwner(context); try permit.require(plan)
         guard before.excludedMenuID == nil, before.stateSHA256 == plan.before.stateSHA256,
               before.contextSHA256 == context.sha256, before.hwid == plan.before.hwid else { throw SNESLibraryInventory.failure() }
-        let request = try SNESLibraryCopyCommands.prepare(menu: plan.material.menu, before: before,
+        let request = try SNESLibraryCopyCommands.prepareReviewed(menu: plan.material.menu, before: before,
             runtimeSHA256: context.installation.expected.runtimeSHA256, challenge: permit.challenge)
+        if plan.material.menu.description.version == 6 {
+            let modules = try await SNESHakchiModuleRelease.loadForSync()
+            let package: SNESHakchiModuleRuntime.Prepared
+            switch context.attachment.deviceVersion {
+            case 0x6a0c: package = try SNESHakchiModuleRuntime.prepare(modules)
+            case 0x6a0e, 0x6a0f: package = try SNESHakchiModuleRuntime.prepareDirectModule(modules)
+            case 0x6a0d: package = try SNESHakchiModuleRuntime.prepareSavePublicationCandidate(modules)
+            default: throw SNESLibraryMenu.failure()
+            }
+            try plan.requireOwner(context); try permit.require(plan)
+            let delivery = try SNESHakchiModuleDelivery.prepare(archive: package.archive, before: before,
+                runtimeSHA256: context.installation.expected.runtimeSHA256, challenge: UUID(), deviceVersion: context.attachment.deviceVersion)
+            let moduleStream = try delivery.stream()
+            let moduleResult = try await executeCommand(moduleStream.command, maximumBytes: 4096, binary: false,
+                timeoutMilliseconds: 600000, input: moduleStream.input)
+            try plan.requireOwner(context); try permit.require(plan)
+            guard moduleResult.succeeded, moduleResult.stderr.isEmpty else { throw SNESLibraryInventory.failure() }
+            _ = try SNESHakchiModuleDelivery.Receipt(moduleResult.stdoutData, request: delivery)
+            try plan.requireOwner(context); try permit.require(plan)
+            try await deliverSNESDirectRecovery(context, before: before)
+            try plan.requireOwner(context); try permit.require(plan)
+        }
         let stream = try request.stream()
         let result = try await executeCommand(stream.command, maximumBytes: 4096, binary: false, timeoutMilliseconds: 600000, input: stream.input)
         try plan.requireOwner(context); try permit.require(plan)
@@ -520,6 +697,9 @@ actor LegacyInspectionClient: LegacyRequestExecuting {
         return result
     }
     private func executeSNESLibraryRead(_ script: String, maximumBytes: Int, binary: Bool = false, timeoutMilliseconds: Int = 180000, powerReadyChallenge:UUID? = nil) async throws -> SSHResult {
+        try await executeSNESBoundScript(script, maximumBytes: maximumBytes, binary: binary, timeoutMilliseconds: timeoutMilliseconds, powerReadyChallenge: powerReadyChallenge)
+    }
+    private func executeSNESBoundScript(_ script: String, maximumBytes: Int, binary: Bool = false, timeoutMilliseconds: Int = 180000, powerReadyChallenge:UUID? = nil) async throws -> SSHResult {
         guard leaseID == nil else { throw LegacyInspectionError.busy }
         let input = Data(script.trimmingCharacters(in: .newlines).utf8)
         guard !input.isEmpty, input.count <= 65536, !input.contains(0) else { throw LegacyInspectionError.outputLimit }
