@@ -48,7 +48,15 @@ struct SNESLibraryDiscardCommandTests {
         let pin = try SNESLibraryCopyCommandsTests().makeRuntime(root: root, data: data, runtime: runtime, fault: "valid")
         let runtimeHash = String(repeating: "b", count: 64), nonce = UUID()
         let request = try SNESLibraryCleanupCommands.preview(scope: scope, contextSHA256: current.contextSHA256, runtimeSHA256: runtimeHash, challenge: nonce)
-        func run(_ script: String, body: Data, phase: String) throws -> (Int32, Data, Data) {
+        enum Phase: String {
+            case preview, cleanup
+
+            // The macOS fixture starts external tools for each simulated BusyBox call.
+            // Cleanup repeats the preview, rechecks each target, then checks the final tree.
+            // Allow one host watchdog interval per pass. Console timeouts are independent.
+            var watchdogSeconds: Int { self == .preview ? 30 : 90 }
+        }
+        func run(_ script: String, body: Data, phase: Phase) throws -> (Int32, Data, Data) {
             func hex(_ value: String) -> String { Data(value.utf8).map { String(format: "%02x", $0) }.joined() }
             var relocated = String(decoding: body, as: UTF8.self)
             for logical in scope.fileTargets.map(\.path) + scope.directories {
@@ -84,17 +92,17 @@ struct SNESLibraryDiscardCommandTests {
             let watchdog = DispatchWorkItem { [weak process] in
                 if let process, process.isRunning { process.terminate() }
             }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: watchdog)
+            DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(phase.watchdogSeconds), execute: watchdog)
             process.waitUntilExit()
             watchdog.cancel()
             let duration = started.duration(to: .now)
             let stderr = try Data(contentsOf: errFile)
             let details = "Discard \(phase) for \(fault) took \(duration). \(String(decoding: stderr, as: UTF8.self))"
             try #require(process.terminationReason == .exit, "\(details)")
-            try #require(duration < .seconds(29), "\(details)")
+            try #require(duration < .seconds(phase.watchdogSeconds - 1), "\(details)")
             return (process.terminationStatus, try Data(contentsOf: outFile), stderr)
         }
-        let seen = try run(request.script, body: request.body, phase: "preview")
+        let seen = try run(request.script, body: request.body, phase: .preview)
         if fault == "foreign-file" { #expect(seen.0 != 0) }
         else {
             #expect(seen.0 == 0, "\(String(decoding: seen.2, as: UTF8.self))")
@@ -102,7 +110,7 @@ struct SNESLibraryDiscardCommandTests {
             if fault == "changed-upload" { try Data("changed".utf8).write(to: stage.appendingPathComponent(".upload")) }
             if fault == "changed-selector" { try Data("SWIFTHAKCHI_SNES_LIBRARY_SELECTOR_V1\nBUILTIN\n".utf8).write(to: namespace.appendingPathComponent("active-menu")) }
             let removal = try SNESLibraryCleanupCommands.remove(scope: scope, preview: preview, runtimeSHA256: runtimeHash, challenge: UUID())
-            let removed = try run(removal.script, body: removal.body, phase: "cleanup")
+            let removed = try run(removal.script, body: removal.body, phase: .cleanup)
             if ["changed-upload", "changed-selector"].contains(fault) { #expect(removed.0 != 0); #expect(FileManager.default.fileExists(atPath: stage.path)) }
             else {
                 #expect(removed.0 == 0, "\(String(decoding: removed.2, as: UTF8.self))")
