@@ -8,12 +8,10 @@ Hakchi Console Hub is a GitHub fork of Swift Hakchi2. Hakchi2 CE is a community 
 
 > **SNES game regions:** Many US SNES games work with the console's built-in emulator, although individual games can still have problems. Games from other regions are experimental and may not start or play correctly. Compatibility support is still being developed.
 
-## What is new in 0.2.6
+## What is new in 0.2.7
 
-- [Set up a Genesis or Mega Drive Mini](docs/QUICK-START.md#sega-genesis-and-mega-drive-mini). Choose the first-generation Sega library to check the console, back up its data to your Mac or check a saved copy. These hardware steps still need a physical test.
+- [Set up a Genesis or Mega Drive Mini](docs/QUICK-START.md#sega-genesis-and-mega-drive-mini). Version 0.2.7 recognizes the storage layout found on an unmodified first-generation Genesis Mini. Choose **Console data**, **Startup software** or **Both**. Each copy gets its own folder and can be checked offline.
 - **Sync to USB Drive** builds a separate menu from selected Sega games, including Cheat Code copies. You can try it in a Mac folder first. Playing that menu requires a Mini already prepared for Hakchi USB games. This preview does not install Sega startup software or copy games to the Mini’s internal storage.
-
-
 - The US SNES Classic setup guide can prepare an optional Hakchi player for games that have trouble with the built-in player. You can choose it in Sync Library. Regular games and Cheat Code copies still use the game choices you review before syncing.
 - The updated player checks saves faster in local tests. It can finish a first save from a complete recovery copy. If a later save reached the console but its confirmation was interrupted, the player can verify both copies and finish that step. Conflicting files stay untouched. Progress is stored separately from the built-in player, and console suspend points are unavailable for games using this player.
 - On one US SNES Classic, the earlier player showed a C7 error on RESET in NBA Jam – Tournament Edition. With version 18 running temporarily, RESET returned to the menu in NBA Jam and Super Bases Loaded 2. A team edit in Super Bases Loaded 2 survived a full power-off and USB disconnect. After installing version 18 permanently, the same edit appeared in the game. RESET returned to the menu without C7, and the Mac verified the new save and its recovery copy. Saving a completed NBA Jam match still needs testing. See [saving progress](docs/QUICK-START.md#use-the-optional-snes-player).
@@ -40,7 +38,7 @@ Hakchi Console Hub is a GitHub fork of Swift Hakchi2. Hakchi2 CE is a community 
 | NES Classic (USA) | Library management and selected sync, backup and recovery paths are available for compatible prepared consoles. The portable paths have not been verified on a second physical NES; first-time setup is not validated. |
 | SNES Classic (USA) | A stock console was prepared during supervised development; added games, folders, artwork and native sync worked on that console. The app includes guided setup, backup and recovery steps, but the complete first-time and replacement-console workflows have not been verified end to end on separate stock hardware. |
 | Famicom Mini, Super Famicom Mini, European models | Library and console choices exist, but hardware operations are not generally verified. |
-| Sega Genesis / Mega Drive Mini | Experimental first-generation support. Organize games, check and back up console data, or prepare a USB game menu for a Mini with Hakchi. Device testing is pending. |
+| Sega Genesis / Mega Drive Mini | Experimental first-generation support. Organize games or prepare a USB game menu for a Mini with Hakchi. Console data and startup software were backed up and verified separately on one unmodified Genesis Mini. USB gameplay still needs testing. |
 
 For some SNES games flagged for region, cartridge or compatibility review, you can choose to try syncing them using the console's built-in emulator. They may not run correctly or save progress. This preview also offers the optional Snes9x player for eligible games. The [experimental console-launcher source and host tests](tools/snes-compatibility-launch/experimental-console/README.md) are available for contributors. No per-game compatibility is guaranteed. A game's region and a console's region are separate: the status table describes consoles, while the note above describes game files.
 
@@ -64,7 +62,7 @@ Firmware installation, memboot, and some recovery and module operations are disa
 - **Backups and recovery:** A verified library backup or full SNES data snapshot can be copied to another location. A full data-snapshot restore and factory reset are not implemented. Restoring games and progress to a replacement SNES is experimental and has not been verified between two physical consoles; not all save layouts are supported. Startup-software recovery is separate from library and save restoration. Preserve each console's own recovery files.
 - **NES operations:** The app identifies the connected console for new operations instead of requiring a particular device. The revised paths have been tested locally but not on a second physical NES. Older unfinished operations that do not identify their console require a separate review; if evidence is incomplete, they remain preserved for manual inspection. Previously completed full-library and trial records can be reviewed when their matching console transaction and both menu copies still exist. Trial records do not become ordinary library history after review. Records missing that evidence remain unbound and are not automatically used for cleanup or historical restoration. Keep those records and backups; do not assume they belong to the currently connected console. Resolve an unfinished update using one app instance; its journal checks do not coordinate separate app processes. Workspace folders containing symbolic links or on filesystems that cannot synchronize directories may be refused. First-time firmware setup has not been validated on an unmodified NES.
 - **Firmware recovery:** Keep using the same Mac and macOS account until an operation is completely resolved; another account or Mac will not see its unfinished recovery records. Choose a startup backup captured from the same console: backups are not signed, so the app cannot independently prove their origin. The NES legacy startup recovery path currently accepts only one known custom image and a known stock image; a different custom image is refused. Review the exact device and files before proceeding.
-- **Other console models:** Sega backups cover the data area only. Restoring a Sega backup, preparing an unmodified Sega for games and direct internal sync still need work. Famicom, Super Famicom and European hardware operations need further verification.
+- **Other console models:** The two Sega copies cover the console data and startup partition. Even together they are only part of the console. Restoring a Sega backup, preparing an unmodified Sega for games and direct internal sync still need work. Famicom, Super Famicom and European hardware operations need further verification.
 - **Additional emulators:** The SNES preview supports a specific Hakchi player and core. Other modules and some advanced tools are still in development.
 
 ## Requirements
@@ -74,7 +72,7 @@ Firmware installation, memboot, and some recovery and module operations are disa
 
 ## Download
 
-1. Quit the old app. Download the **DMG** under **Assets** on the [0.2.6 preview release](https://github.com/gank41/Hakchi-Console-Hub/releases/tag/v0.2.6-preview). Choose the installer rather than a source archive.
+1. Quit the old app. Download the **DMG** under **Assets** on the [0.2.7 preview release](https://github.com/gank41/Hakchi-Console-Hub/releases/tag/v0.2.7-preview). Choose the installer rather than a source archive.
 2. Open the DMG, drag **Hakchi Console Hub** into **Applications**, then eject the disk image.
 3. Open the copy in **Applications**. Check the console status above and follow the [quick-start guide](docs/QUICK-START.md).
 

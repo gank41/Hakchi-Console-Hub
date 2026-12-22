@@ -14,7 +14,8 @@ struct GenesisSetupView: View {
     @State private var ready = false
     @State private var busy = false
     @State private var error = false
-    @State private var result: URL?
+    @State private var results = [URL]()
+    @State private var selection: GenesisBackup.Selection = .data
     @State private var region: GenesisRegion = .usa
     @State var usb: Bool
 
@@ -44,8 +45,8 @@ struct GenesisSetupView: View {
                     .foregroundStyle(error ? Color.red : Color.green).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
-                if let result {
-                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([result]) }
+                if !results.isEmpty {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(results) }
                 }
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
@@ -57,8 +58,16 @@ struct GenesisSetupView: View {
 
     private var backup: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Save a copy of your console data").font(.headline)
-            Text("First-generation Mini only. This preview starts a temporary reader and copies your data to the Mac. It leaves the startup software alone. Console setup is still in testing. Installing Hakchi and restoring this copy require further work.")
+            Text("What would you like to save on your Mac?").font(.headline)
+            Picker("Back up", selection: $selection) {
+                Text("Console data").tag(GenesisBackup.Selection.data)
+                Text("Startup software").tag(GenesisBackup.Selection.startup)
+                Text("Both").tag(GenesisBackup.Selection.both)
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            .onChange(of: selection) { _, _ in clear() }
+            Text("First-generation Mini only. Choose Console data for the part where the Mini keeps saves and settings. Startup software copies the part that starts your Mini. Choose Both for two separate copies.")
+            Text("This copies files to your Mac without changing your Sega. It does not make a full factory backup.").foregroundStyle(.secondary)
             Text("1. Disconnect other consoles. Turn the Sega off and unplug its USB cable for 10 seconds.")
             Text("2. Slide power ON while unplugged. Hold RESET and reconnect it to the Mac with a USB data cable.")
             Text("3. Wait five seconds, then release RESET. The TV should stay blank. The red light may stay on.")
@@ -106,13 +115,13 @@ struct GenesisSetupView: View {
     }
 
     private func clear() {
-        result = nil
+        results = []
         error = false
         ready = false
         progress.update("")
     }
 
-    private func perform(_ operation: @escaping @MainActor () async throws -> (URL, String)) {
+    private func perform(_ operation: @escaping @MainActor () async throws -> ([URL], String)) {
         guard !busy else { return }
         clear()
         busy = true
@@ -120,8 +129,8 @@ struct GenesisSetupView: View {
         Task { @MainActor in
             defer { busy = false }
             do {
-                let (folder, message) = try await operation()
-                result = folder
+                let (folders, message) = try await operation()
+                results = folders
                 progress.update(message)
             } catch let failure {
                 error = true
@@ -132,24 +141,28 @@ struct GenesisSetupView: View {
 
     private func startBackup() {
         guard ready else { return }
-        let reporter = progress
+        let reporter = progress, choice = selection
         perform {
-            let folder: URL
+            let restart = " Turn the Sega off, unplug USB for 10 seconds and reconnect with RESET released. Turn it on normally."
             do {
-                folder = try await app.backUpGenesis { message in await reporter.update(message) }
+                let folders = try await app.backUpGenesis(selection: choice) { message in await reporter.update(message) }
+                return (folders, (folders.count == 2 ? "Both backups verified." : "Backup verified.") + restart)
+            } catch let partial as GenesisBackup.PartialBackup {
+                results = [partial.dataFolder]
+                throw RecoveryProbeError.refused(partial.localizedDescription + restart)
             } catch {
                 let reason = (error as? RecoveryProbeError)?.errorDescription ?? "Check your USB data cable and the free space in your backup folder."
-                throw RecoveryProbeError.refused(reason + " Turn the Sega off. Unplug USB for 10 seconds and reconnect with RESET released to start normally.")
+                throw RecoveryProbeError.refused(reason + restart)
             }
-            return (folder, "Backup verified. Turn the Sega off, unplug USB for 10 seconds and reconnect with RESET released. Turn it on normally.")
         }
     }
 
     private func verifyBackup() {
-        guard let folder = choose("Choose a Genesis Mini Data folder containing your backup.", prompt: "Check Backup") else { return }
+        guard let folder = choose("Choose a Genesis Mini Data or Genesis Mini Startup folder.", prompt: "Check Backup") else { return }
         perform {
-            _ = try await Task.detached(priority: .utility) { try GenesisBackup.verify(folder) }.value
-            return (folder, "The saved file matches its backup record. No console was needed.")
+            let receipt = try await Task.detached(priority: .utility) { try GenesisBackup.verify(folder) }.value
+            let title = receipt.format == GenesisBackup.Part.startup.rawValue ? "Startup software" : "Console data"
+            return ([folder], title + " verified. This file matches its backup record. No console was needed.")
         }
     }
 
@@ -162,7 +175,7 @@ struct GenesisSetupView: View {
             }
             let status = copy.unchanged ? "This menu is already up to date." : "Copied and verified \(selected.count) games."
             let old = copy.previous == nil ? "" : " Your previous menu is saved at the top of the drive or folder."
-            return (copy.folder, status + old + " Eject a USB drive in Finder before unplugging it.")
+            return ([copy.folder], status + old + " Eject a USB drive in Finder before unplugging it.")
         }
     }
 }

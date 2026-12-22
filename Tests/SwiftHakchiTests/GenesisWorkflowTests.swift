@@ -41,6 +41,70 @@ struct GenesisWorkflowTests {
         #expect(throws: RecoveryProbeError.self) { try GenesisBackup.source(layout, mounts: ["/dev/nande /mnt ext4 ro 0 0"]) }
     }
 
+    @Test func stockSegaSystemIsReadOnlyAndDistinctFromTheDataPartition() throws {
+        let mount = "/dev/nandd /newroot ext4 ro,noatime,errors=remount-ro,data=ordered 0 0"
+        let report = Self.frame.replacingOccurrences(of: "/dev/mapper/root /newroot squashfs ro 0 0", with: mount)
+        let observed = try GenesisBackup.observation(report)
+        let layout = Self.layout.replacingOccurrences(of: "262144", with: "360448")
+        let data = try GenesisBackup.source(layout, mounts: observed.mounts)
+        #expect(data.device == "nande" && data.bytes == 184549376)
+        #expect(throws: RecoveryProbeError.self) { try GenesisBackup.observation(report.replacingOccurrences(of: "ext4 ro,", with: "ext4 rw,")) }
+        #expect(throws: RecoveryProbeError.self) { try GenesisBackup.source(layout, mounts: [mount.replacingOccurrences(of: "nandd", with: "nandc")]) }
+        #expect(throws: RecoveryProbeError.self) { try GenesisBackup.source(layout.replacingOccurrences(of: "boot:", with: "rootfs:"), mounts: observed.mounts) }
+    }
+
+    @Test func startupUsesOnlyTheConfirmedBootArea() async throws {
+        let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
+        let mounts = ["/dev/nandd /newroot ext4 ro,noatime,errors=remount-ro,data=ordered 0 0"]
+        let layout = "mbr::32768 nanda:boot-res:16384 nandb:env:4096 nandc:boot:16384 nandd:rootfs:389120 nande:rootfs_data:360448 nandf:misc:8192 nandg:UDISK:103936\n\nSECTORS\nnanda=16384\nnandb=4096\nnandc=16384\nnandd=389120\nnande=360448\nnandf=8192\nnandg=103936\n"
+        let startup = try GenesisBackup.source(layout, mounts: mounts, part: .startup)
+        #expect(startup.device == "nandc" && startup.bytes == 8_388_608)
+        for bad in ["boot:16384", "nandc=", "rootfs_data:", "nandc:boot:", "boot-res:"] {
+            #expect(throws: RecoveryProbeError.self) {
+                try GenesisBackup.source(layout.replacingOccurrences(of: bad, with: "invalid"), mounts: mounts, part: .startup)
+            }
+        }
+        #expect(throws: RecoveryProbeError.self) { try GenesisBackup.source(layout, mounts: mounts + ["/dev/nandc /tmp ext4 ro 0 0"], part: .startup) }
+        let data = Data(repeating: 8, count: startup.bytes)
+        let result = try await GenesisBackup.save(root: root, bytes: startup.bytes, part: .startup, digest: {
+            BackupManifest.digest(data)
+        }, read: { start, count in data.subdata(in: (start*512)..<((start+count)*512)) }, progress: { _ in })
+        #expect(try GenesisBackup.verify(result).format == "sega-mini-boot-1")
+        #expect(try Data(contentsOf: result.appendingPathComponent("boot.img")) == data)
+        #expect(!FileManager.default.fileExists(atPath: result.appendingPathComponent("data.img").path))
+        // A receipt for the other kind of copy cannot validate the startup file.
+        let record = result.appendingPathComponent("backup.json")
+        let receipt = try GenesisBackup.verify(result)
+        let wrongType = GenesisBackup.Receipt(format: "sega-mini-data-1", bytes: receipt.bytes, sha256: receipt.sha256)
+        try JSONEncoder().encode(wrongType).write(to: record)
+        #expect(throws: Error.self) { try GenesisBackup.verify(result) }
+        try JSONEncoder().encode(receipt).write(to: record)
+        try Data([8]).write(to: result.appendingPathComponent("boot.img"))
+        #expect(throws: RecoveryProbeError.self) { try GenesisBackup.verify(result) }
+    }
+
+    @Test func oneSessionCanSaveBothWithoutLosingAnEarlierCopy() async throws {
+        let data = URL(fileURLWithPath: "/sample/data")
+        let startup = URL(fileURLWithPath: "/sample/startup")
+        for choice in [GenesisBackup.Selection.data, .startup, .both] {
+            let folders = try await GenesisBackup.captureParts(choice) { $0 == .data ? data : startup }
+            let expected = choice == .both ? [data, startup] : [choice == .data ? data : startup]
+            #expect(folders == expected)
+        }
+        do {
+            _ = try await GenesisBackup.captureParts(.both) { part in
+                guard part == .data else { throw GenesisBackup.layoutError }
+                return data
+            }
+            Issue.record("A partial backup must not report complete success.")
+        } catch let failure as GenesisBackup.PartialBackup {
+            #expect(failure.dataFolder == data)
+        }
+        await #expect(throws: RecoveryProbeError.self) {
+            try await GenesisBackup.captureParts(.both) { _ in throw GenesisBackup.identityError }
+        }
+    }
+
     @Test func backupReadbackAndFailedCopyDoNotOverwriteTheGoodCopy() async throws {
         let root = try testDirectory(); defer { try? FileManager.default.removeItem(at: root) }
         let bytes = Data(repeating: 0x27, count: 4 * 1024 * 1024) + Data(repeating: 0x42, count: 512)

@@ -20,7 +20,7 @@ the game file and console setup. Keep a backup before changing your console.
 ## Install or update on a Mac
 
 1. Quit Hakchi Console Hub. Keep your existing games and backups.
-2. Open the [preview release](https://github.com/gank41/Hakchi-Console-Hub/releases/tag/v0.2.6-preview)
+2. Open the [preview release](https://github.com/gank41/Hakchi-Console-Hub/releases/tag/v0.2.7-preview)
    and download the file ending in **.dmg** under **Assets**.
 3. Double-click the download. Drag the app in the direction of the arrow
    to **Applications**. Eject the disk image and open the app from **Applications**.
@@ -55,27 +55,39 @@ Adding a game to the Mac does not immediately add it to the console.
 ## Sega Genesis and Mega Drive Mini
 
 Choose **Sega Genesis / Mega Drive Mini** at the top of the app. This preview
-is for the first-generation Mini. The backup reader and USB menu still need
-testing on a real Sega. A new Mini can try the backup steps. It needs Hakchi
-with USB game support before it can play a USB menu. This preview does not
-install that software, restore Sega data or update the internal game menu.
+is for the **first-generation Mini**. You can back up an unmodified console.
+Playing added games from a USB drive requires a Mini already set up for
+Hakchi USB games. Installing Hakchi on a new Sega, restoring these copies
+and changing the internal game menu are still in development.
 
-### Back up your console data
+### Back up your Sega
 
-1. Choose **Set Up Genesis**. Disconnect any other consoles. Turn the Sega
-   off and unplug its USB cable for ten seconds.
+Use version **0.2.7** or newer. Version 0.2.6 can stop before copying data
+on an unmodified Mini. A blank TV with the red light on can be normal
+during these steps.
+
+1. Choose **Set Up Genesis**. Pick **Console data** for the data area,
+   **Startup software** for the part that starts your Mini, or **Both** for
+   two separate copies in one session. Disconnect any other consoles.
+   Turn the Sega off and unplug its USB cable for ten seconds.
 2. Slide power ON while unplugged. Hold RESET as you reconnect the Sega to
    your Mac with a USB data cable. Wait five seconds and release RESET.
    The TV should stay blank. The red light may stay on.
 3. Confirm that the Sega is the only console connected and choose **Check & Back Up**.
    Keep the app open and the Mac awake. The temporary reader checks the model,
-   copies the data area to your backup folder and compares the copy with the console.
+   copies what you selected to your Mac and checks each file against the Sega.
+   If the second copy fails, the first verified copy stays in your backup folder.
 4. Wait for the result. After the reader closes, switch the Mini off, unplug
    USB for ten seconds and reconnect with RESET released. Turn it on normally.
-5. Use **Show in Finder** to locate the copy. Keep the whole folder together
-   and private. **Check a Saved Backup** compares the saved data with its record
-   without using the console. This is a copy of the data area only. It cannot
-   restore the console’s startup software.
+5. Choose **Show in Finder**. Keep each folder together and private. To check a
+   copy later, choose **Check a Saved Backup** and select its **Genesis Mini Data**
+   or **Genesis Mini Startup** folder. You can leave the console unplugged.
+
+**What was tested?** On one unmodified Genesis Mini the reader verified a
+176 MiB data copy and a separate 8 MiB startup copy. The normal menu returned
+after a restart. The combined button was tested locally. Even together these
+files cannot restore a Mini to factory settings. USB menu creation was tested
+on the Mac. Playing the exported menu on a prepared Sega still needs testing.
 
 ### Make a separate USB game menu
 

@@ -399,7 +399,7 @@ final class AppState: ObservableObject {
         isPreparingSync = true
         showGenesisSetup = true
     }
-    func backUpGenesis(progress: @escaping @Sendable (String) async -> Void) async throws -> URL {
+    func backUpGenesis(selection: GenesisBackup.Selection, progress: @escaping @Sendable (String) async -> Void) async throws -> [URL] {
         guard showGenesisSetup, isGenesisLibrary, isPreparingSync, !genesisReaderRunning,
               !taskRunner.isRunning, !deviceManager.isConnected, !deviceManager.isConnecting else {
             throw RecoveryProbeError.refused("Disconnect other consoles and follow the Sega setup steps first.")
@@ -415,7 +415,7 @@ final class AppState: ObservableObject {
         defer { deviceManager.waitForNormalBootAfterRecovery() }
         await progress("Checking the temporary reader")
         let inputs = try await payloads.pinnedRecoveryInputs()
-        return try await GenesisBackup.capture(inputs: inputs, root: root, progress: progress)
+        return try await GenesisBackup.capture(inputs: inputs, root: root, selection: selection, progress: progress)
     }
 
     func reviewSNESBackup() {

@@ -24,7 +24,9 @@ No game ROMs are included. Your existing console games and saves stay on the con
 
 Use Add Game Files to copy your files into the Mac library. Settings > Storage shows the Games and Backups folders.
 
-For a first-generation Genesis or Mega Drive Mini, choose Set Up Genesis for the experimental console-data backup. Sync to USB Drive creates a separate game menu for a Mini that already has Hakchi USB support. This preview cannot install Sega startup software or restore Sega backups. Hardware testing is pending.
+For a first-generation Genesis or Mega Drive Mini, choose Set Up Genesis. Save Console data, Startup software or Both. The temporary reader installs nothing. Keep each backup folder together and private. Even together these copies cannot restore the whole Mini.
+
+Both areas were verified separately on one unmodified Genesis Mini. Sync to USB Drive makes a separate game menu for a Mini already set up for Hakchi USB games. USB gameplay still needs testing. Installing Hakchi on a new Sega, restoring Sega backups and changing its internal menu are still in development.
 
 Many US SNES games work with the included player. Games from other regions are experimental. For the optional player, use Set Up SNES and save inside the game before RESET. Player updates are separate from Mac app updates.
 

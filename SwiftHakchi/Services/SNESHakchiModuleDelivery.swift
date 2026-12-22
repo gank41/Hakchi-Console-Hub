@@ -91,10 +91,15 @@ enum SNESHakchiModuleDelivery {
         printf '__RECEIPT__'
         """#
         let receipt = "SWIFTHAKCHI_SNES_HAKCHI_MODULE_V1\\nCHALLENGE=\(nonce)\\nCONTEXT=\(before.contextSHA256)\\nHWID=\(before.hwid)\\nSHA256=\(hash)\\nEND\\n"
-        for (key, value) in [("__FILE_LIMIT__", String((archive.count + 511) / 512)), ("__HASH__", hash), ("__NONCE__", nonce),
-            ("__BLOCK__", String(before.capacity.blockSize)), ("__NEEDED__", String(archive.count + 2 * 1024 * 1024)),
+        let fileLimit = (archive.count + 511) / 512
+        let neededBytes = archive.count + 2 * 1024 * 1024
+        let replacements: [(String, String)] = [
+            ("__FILE_LIMIT__", String(fileLimit)), ("__HASH__", hash), ("__NONCE__", nonce),
+            ("__BLOCK__", String(before.capacity.blockSize)), ("__NEEDED__", String(neededBytes)),
             ("__BYTES__", String(archive.count)), ("__RECEIPT__", receipt),
-            ("__LOADER_SHA__", expectedLoaderSHA), ("__MANIFEST_SHA__", manifestSHA)] {
+            ("__LOADER_SHA__", expectedLoaderSHA), ("__MANIFEST_SHA__", manifestSHA)
+        ]
+        for (key, value) in replacements {
             script = script.replacingOccurrences(of: key, with: value)
         }
         guard script.utf8.count <= 65536 else { throw SNESLibraryMenu.failure() }
