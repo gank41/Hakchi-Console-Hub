@@ -110,20 +110,29 @@ struct SNESLibraryStartupDiagnosticTests {
         let base = ["/operation", digest, "/candidate", "/evidence", "/started", "/material", digest, "CLV-U-ABCDE", nonce]
         let stage = [UUID().uuidString, Data("stage".utf8).base64EncodedString()]
         let direct = [UUID().uuidString, Data("player".utf8).base64EncodedString()]
-        let commands = [
-            ["--stage-snes-direct-game"] + base + ["/owner"],
-            ["--stage-snes-direct-player"] + base + stage + ["/owner"],
-            ["--inspect-snes-direct-game"] + base + stage + direct + ["/owner"],
-            ["--start-snes-direct-game"] + base + stage + direct + ["/owner"],
-            ["--observe-snes-direct-sram"] + base + stage + direct + ["/owner", "/reader"],
-            ["--stage-snes-direct-game"] + base + ["bundled"],
-            ["--stage-snes-direct-player"] + base + stage + ["bundled"],
-            ["--inspect-snes-direct-game"] + base + stage + direct + ["bundled"],
-            ["--start-snes-direct-game"] + base + stage + direct + ["bundled"],
-            ["--observe-snes-direct-sram"] + base + stage + direct + ["bundled", "/reader"],
-            ["--observe-snes-direct-sram"] + base + stage + direct + ["/owner", "bundled"]
+        let staged = base + stage
+        let running = staged + direct
+        func command(_ name: String, _ arguments: [String], _ files: String...) -> [String] {
+            var result = [name]
+            result.append(contentsOf: arguments)
+            result.append(contentsOf: files)
+            return result
+        }
+        let commands: [[String]] = [
+            command("--stage-snes-direct-game", base, "/owner"),
+            command("--stage-snes-direct-player", staged, "/owner"),
+            command("--inspect-snes-direct-game", running, "/owner"),
+            command("--start-snes-direct-game", running, "/owner"),
+            command("--observe-snes-direct-sram", running, "/owner", "/reader"),
+            command("--stage-snes-direct-game", base, "bundled"),
+            command("--stage-snes-direct-player", staged, "bundled"),
+            command("--inspect-snes-direct-game", running, "bundled"),
+            command("--start-snes-direct-game", running, "bundled"),
+            command("--observe-snes-direct-sram", running, "bundled", "/reader"),
+            command("--observe-snes-direct-sram", running, "/owner", "bundled")
         ]
         let withDisplay = commands.map { $0 + ["--display-mode=crt-filter"] }
+        #expect(commands.count == 11 && withDisplay.count == 11)
         for args in commands + withDisplay {
             await #expect(throws: (any Error).self) {
                 try await SNESLibraryStartupDiagnostic.runIfPresent(args,
