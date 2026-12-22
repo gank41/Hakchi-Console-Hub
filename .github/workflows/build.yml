@@ -21,8 +21,16 @@ jobs:
           swift --version
       - name: Build
         run: swift build
+      # Run the shell-heavy discard suite in its own fresh test process.
+      # The two complementary selections together run the entire test suite.
       - name: Run tests
-        run: swift test --no-parallel
+        env:
+          NSUnbufferedIO: "YES"
+        run: |
+          set -e
+          isolated=SNESLibraryDiscardCommandTests
+          swift test --no-parallel --filter "$isolated"
+          swift test --no-parallel --skip-build --skip "$isolated"
       - name: Check compatibility resource packaging
         run: |
           python3 scripts/test-release-compatibility-resources.py

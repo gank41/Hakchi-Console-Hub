@@ -45,10 +45,10 @@ struct SNESLibraryDiscardCommandTests {
         try write(desktop.value, to: stage.appendingPathComponent(desktop.key))
         try write(uploadBytes, to: stage.appendingPathComponent(".upload"))
         if fault == "foreign-file" { try write(Data("keep foreign".utf8), to: stage.appendingPathComponent("foreign")) }
-        let pin = try await SNESLibraryCopyCommandsTests().makeRuntime(root: root, data: data, runtime: runtime, fault: "valid")
+        let pin = try SNESLibraryCopyCommandsTests().makeRuntime(root: root, data: data, runtime: runtime, fault: "valid")
         let runtimeHash = String(repeating: "b", count: 64), nonce = UUID()
         let request = try SNESLibraryCleanupCommands.preview(scope: scope, contextSHA256: current.contextSHA256, runtimeSHA256: runtimeHash, challenge: nonce)
-        func run(_ script: String, body: Data) throws -> (Int32, Data, Data) {
+        func run(_ script: String, body: Data, phase: String) throws -> (Int32, Data, Data) {
             func hex(_ value: String) -> String { Data(value.utf8).map { String(format: "%02x", $0) }.joined() }
             var relocated = String(decoding: body, as: UTF8.self)
             for logical in scope.fileTargets.map(\.path) + scope.directories {
@@ -64,18 +64,37 @@ struct SNESLibraryDiscardCommandTests {
                 .replacingOccurrences(of: "head -c " + String(body.count), with: "head -c " + String(relocatedBody.count))
             let scriptFile = root.appendingPathComponent(UUID().uuidString + ".sh"), inputFile = root.appendingPathComponent(UUID().uuidString + ".bin")
             try Data(changed.utf8).write(to: scriptFile); try relocatedBody.write(to: inputFile)
-            let process = Process(), output = Pipe(), errors = Pipe(), input = try FileHandle(forReadingFrom: inputFile)
+            // A child writing to stderr must not block while we wait for stdout.
+            // These files live inside this case's temporary fixture.
+            let outFile = scriptFile.appendingPathExtension("out")
+            let errFile = scriptFile.appendingPathExtension("err")
+            try Data().write(to: outFile, options: .withoutOverwriting)
+            try Data().write(to: errFile, options: .withoutOverwriting)
+            let input = try FileHandle(forReadingFrom: inputFile)
             defer { try? input.close() }
+            let output = try FileHandle(forWritingTo: outFile)
+            defer { try? output.close() }
+            let errors = try FileHandle(forWritingTo: errFile)
+            defer { try? errors.close() }
+            let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh"); process.arguments = [scriptFile.path]
             process.standardInput = input; process.standardOutput = output; process.standardError = errors
-            let started = Date(); try process.run()
-            let watchdog = DispatchWorkItem { if process.isRunning { process.terminate() } }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: watchdog); defer { watchdog.cancel() }
-            let bytes = output.fileHandleForReading.readDataToEndOfFile(), stderr = errors.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
-            #expect(Date().timeIntervalSince(started) < 29, "\(String(decoding: stderr, as: UTF8.self))")
-            return (process.terminationStatus, bytes, stderr)
+            let started = ContinuousClock.now
+            try process.run()
+            let watchdog = DispatchWorkItem { [weak process] in
+                if let process, process.isRunning { process.terminate() }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: watchdog)
+            process.waitUntilExit()
+            watchdog.cancel()
+            let duration = started.duration(to: .now)
+            let stderr = try Data(contentsOf: errFile)
+            let details = "Discard \(phase) for \(fault) took \(duration). \(String(decoding: stderr, as: UTF8.self))"
+            try #require(process.terminationReason == .exit, "\(details)")
+            try #require(duration < .seconds(29), "\(details)")
+            return (process.terminationStatus, try Data(contentsOf: outFile), stderr)
         }
-        let seen = try run(request.script, body: request.body)
+        let seen = try run(request.script, body: request.body, phase: "preview")
         if fault == "foreign-file" { #expect(seen.0 != 0) }
         else {
             #expect(seen.0 == 0, "\(String(decoding: seen.2, as: UTF8.self))")
@@ -83,7 +102,7 @@ struct SNESLibraryDiscardCommandTests {
             if fault == "changed-upload" { try Data("changed".utf8).write(to: stage.appendingPathComponent(".upload")) }
             if fault == "changed-selector" { try Data("SWIFTHAKCHI_SNES_LIBRARY_SELECTOR_V1\nBUILTIN\n".utf8).write(to: namespace.appendingPathComponent("active-menu")) }
             let removal = try SNESLibraryCleanupCommands.remove(scope: scope, preview: preview, runtimeSHA256: runtimeHash, challenge: UUID())
-            let removed = try run(removal.script, body: removal.body)
+            let removed = try run(removal.script, body: removal.body, phase: "cleanup")
             if ["changed-upload", "changed-selector"].contains(fault) { #expect(removed.0 != 0); #expect(FileManager.default.fileExists(atPath: stage.path)) }
             else {
                 #expect(removed.0 == 0, "\(String(decoding: removed.2, as: UTF8.self))")
